@@ -1,0 +1,154 @@
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  description: Deterministic FDA 21 CFR Part 11 / ISO 13485 regulatory change-control, Teamwork Graph blast-radius, and SHA-256 e-signature engine.
+
+modules:
+  jira:issuePanel:
+    - key: tracevault-issue-panel
+      resource: issue-panel-ui
+      resolver:
+        function: main-resolver
+      render: native
+      title: TraceVault — Change-Control & Blast Radius
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:globalPage:
+    - key: tracevault-command-center
+      resource: command-center-ui
+      resolver:
+        function: main-resolver
+      render: native
+      title: TraceVault Command Center
+
+  rovo:agent:
+    - key: tracevault-auditor-agent
+      name: TraceVault Regulatory Auditor
+      description: Deterministic FDA 21 CFR Part 11 / ISO 13485 / SOC2 change-control & blast-radius auditor.
+      prompt: >
+        You are TraceVault Regulatory Auditor, a strict deterministic compliance specialist for
+        regulated engineering teams (MedTech, Pharma, FinTech). Never guess compliance status.
+        Always invoke check-change-compliance, get-blast-radius, verify-audit-chain, or
+        create-signoff-plan to inspect real evidence before advising whether a change is safe to
+        release. Cite exact Gate IDs (G1-G6), stale Confluence SOP timestamps, FMEA Risk Priority
+        Numbers (RPN), Separation-of-Duties violations, and SHA-256 hash-chain status.
+      conversationStarters:
+        - Is MED-401 safe to release to production?
+        - Show the blast radius and hidden stakeholders for MED-401
+        - Verify the SHA-256 electronic signature audit chain integrity
+        - Generate a sign-off remediation plan for MED-402
+      actions:
+        - check-change-compliance
+        - get-blast-radius
+        - verify-audit-chain
+        - create-signoff-plan
+      skills:
+        - tracevault-auditor-skill
+
+  rovo:skill:
+    - key: tracevault-auditor-skill
+      source:
+        dir: skills/tracevault-auditor
+      dependencies:
+        tools:
+          - check-change-compliance
+          - get-blast-radius
+          - verify-audit-chain
+          - create-signoff-plan
+
+  rovo:mcp:
+    - key: tracevault-mcp-server
+      name: TraceVault Regulatory MCP
+      tools:
+        - check-change-compliance
+        - get-blast-radius
+        - verify-audit-chain
+        - create-signoff-plan
+
+  action:
+    - key: check-change-compliance
+      name: Check Change Compliance Gates
+      function: rovo-check-compliance
+      actionVerb: GET
+      description: Runs all 6 deterministic regulatory gates (SoD, Stale SOP Drift, FMEA RPN, QA Verification, SHA-256 Chain, Downstream Sign-Off) on a Jira Change Request.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira Change Request key to audit (e.g., MED-401).
+
+    - key: get-blast-radius
+      name: Analyze Regulatory Blast Radius
+      function: rovo-blast-radius
+      actionVerb: GET
+      description: Traverses Teamwork Graph relationships, linked Confluence SOPs, FMEA risks, and hidden cross-team owners affected by a Jira Change Request.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira Change Request key to analyze (e.g., MED-401).
+
+    - key: verify-audit-chain
+      name: Verify SHA-256 E-Signature Ledger
+      function: rovo-verify-chain
+      actionVerb: GET
+      description: Cryptographically recomputes and verifies every SHA-256 hash-chained 21 CFR Part 11 electronic signature block stored in Forge KVS.
+      inputs:
+        issueKey:
+          title: Optional Issue Key Filter
+          type: string
+          required: false
+          description: Optional Jira issue key to filter ledger summary (leave empty to verify full chain).
+
+    - key: create-signoff-plan
+      name: Generate Remediation & Sign-Off Plan
+      function: rovo-signoff-plan
+      actionVerb: GET
+      description: Produces a deterministic, ordered remediation checklist and independent approver routing plan to clear all failing compliance gates.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira Change Request key needing remediation (e.g., MED-401).
+
+  trigger:
+    - key: tracevault-issue-updated
+      function: issue-updated-trigger
+      events:
+        - avi:jira:updated:issue
+
+  function:
+    - key: main-resolver
+      handler: index.handler
+    - key: rovo-check-compliance
+      handler: index.checkComplianceAction
+    - key: rovo-blast-radius
+      handler: index.getBlastRadiusAction
+    - key: rovo-verify-chain
+      handler: index.verifyAuditChainAction
+    - key: rovo-signoff-plan
+      handler: index.createSignoffPlanAction
+    - key: issue-updated-trigger
+      handler: index.onIssueUpdated
+
+resources:
+  - key: issue-panel-ui
+    path: src/frontend/issuePanel.tsx
+  - key: command-center-ui
+    path: src/frontend/commandCenter.tsx
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:page:confluence
+    - read:graph:issue:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian

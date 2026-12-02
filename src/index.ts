@@ -1,0 +1,260 @@
+import Resolver from '@forge/resolver';
+import {
+  runCheckComplianceAction,
+  runCreateSignoffPlanAction,
+  runGetBlastRadiusAction,
+  runVerifyAuditChainAction,
+} from './actions/rovoActions.ts';
+import { computeBlastRadius } from './core/blastRadius.ts';
+import { buildSignoffPlan, evaluateCompliance } from './core/compliance.ts';
+import { simulateTamperDetection, verifyLedgerChain } from './core/ledger.ts';
+import type { SignerRole } from './core/types.ts';
+import { buildAuditorEvidencePacket } from './services/evidenceExport.ts';
+import {
+  acknowledgeStakeholder,
+  ensureInitialized,
+  getChange,
+  getLedger,
+  markSopReviewed,
+  recordSignature,
+  saveChange,
+  seedDemoScenario,
+  verifyFmeaMitigation,
+  verifyQaArtifact,
+} from './services/storage.ts';
+import { hydrateChangeFromAtlassian } from './services/teamworkGraph.ts';
+
+const resolver = new Resolver();
+
+function extractContextIssueKey(req: {
+  payload?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+}): string {
+  const payloadKey = req.payload?.issueKey;
+  if (typeof payloadKey === 'string' && payloadKey.trim()) {
+    return payloadKey.trim().toUpperCase();
+  }
+  const ext = req.context?.extension as { issue?: { key?: string } } | undefined;
+  if (ext?.issue?.key) {
+    return ext.issue.key.toUpperCase();
+  }
+  return 'MED-401';
+}
+
+function extractContextUser(req: { context?: Record<string, unknown> }) {
+  const accountId =
+    typeof req.context?.accountId === 'string' && req.context.accountId
+      ? req.context.accountId
+      : 'usr-qa-reviewer';
+  return { accountId };
+}
+
+resolver.define('getDashboard', async () => {
+  const { changes, ledger, meta } = await ensureInitialized();
+  const chainVerification = verifyLedgerChain(ledger);
+
+  const items = Object.values(changes)
+    .sort((a, b) => a.issueKey.localeCompare(b.issueKey))
+    .map((change) => {
+      const compliance = evaluateCompliance(change, ledger);
+      const blast = computeBlastRadius(
+        change,
+        change.isDemoRecord ? 'seeded-demo' : 'hybrid-graph-kvs'
+      );
+      return {
+        issueKey: change.issueKey,
+        summary: change.summary,
+        riskClass: change.riskClass,
+        authorName: change.authorName,
+        component: change.component,
+        verdict: compliance.verdict,
+        complianceScore: compliance.complianceScore,
+        passedCount: compliance.passedCount,
+        totalGates: compliance.gates.length,
+        blastScore: blast.blastScore,
+        blastTier: blast.tier,
+        staleSops: blast.staleSops,
+        blockerCount: compliance.blockers.length,
+        isDemoRecord: Boolean(change.isDemoRecord),
+      };
+    });
+
+  return {
+    meta,
+    summary: {
+      totalChanges: items.length,
+      cleared: items.filter((i) => i.verdict === 'CLEARED').length,
+      inReview: items.filter((i) => i.verdict === 'IN_REVIEW').length,
+      blocked: items.filter((i) => i.verdict === 'BLOCKED').length,
+      ledgerBlocks: ledger.length,
+      chainIntact: chainVerification.intact,
+    },
+    chainVerification,
+    ledger,
+    items,
+  };
+});
+
+resolver.define('getIssueCompliance', async (req) => {
+  const { changes, ledger } = await ensureInitialized();
+  const issueKey = extractContextIssueKey(req);
+  const existing = changes[issueKey] ?? null;
+  const cloudId = typeof req.context?.cloudId === 'string' ? req.context.cloudId : undefined;
+
+  const hydrated = await hydrateChangeFromAtlassian(issueKey, existing, cloudId);
+  if (!existing) {
+    await saveChange(hydrated.change);
+  }
+
+  const change = hydrated.change;
+  const compliance = evaluateCompliance(change, ledger);
+  const blastRadius = computeBlastRadius(change, hydrated.graphSource);
+  const signoffPlan = buildSignoffPlan(change, compliance, ledger);
+  const chainVerification = verifyLedgerChain(ledger);
+  const issueSignatures = ledger.filter((b) => b.issueKey === change.issueKey);
+
+  return {
+    change,
+    compliance,
+    blastRadius,
+    signoffPlan,
+    chainVerification,
+    issueSignatures,
+    availableDemoKeys: ['MED-401', 'MED-402', 'MED-403'],
+    currentUserAccountId: extractContextUser(req).accountId,
+  };
+});
+
+resolver.define('seedDemo', async (req) => {
+  const resetAll = Boolean(req.payload?.resetAll);
+  const result = await seedDemoScenario(resetAll);
+  return { ok: true, ...result };
+});
+
+resolver.define('markSopReviewed', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const sopId = String(req.payload?.sopId ?? '');
+  const reviewerName = String(req.payload?.reviewerName ?? 'Elena Rostova (Regulatory Affairs)');
+  const updated = await markSopReviewed(issueKey, sopId, reviewerName);
+  return { ok: Boolean(updated), issueKey, sopId };
+});
+
+resolver.define('mitigateRisk', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const riskId = String(req.payload?.riskId ?? '');
+  const mitigationControl = String(
+    req.payload?.mitigationControl ??
+      'Independent dual-ADC hardware clamp + software watchdog verified via regression suite'
+  );
+  const updated = await verifyFmeaMitigation(issueKey, riskId, mitigationControl);
+  return { ok: Boolean(updated), issueKey, riskId };
+});
+
+resolver.define('verifyQa', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const qaId = String(req.payload?.qaId ?? '');
+  const updated = await verifyQaArtifact(issueKey, qaId);
+  return { ok: Boolean(updated), issueKey, qaId };
+});
+
+resolver.define('acknowledgeOwner', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const accountId = String(req.payload?.accountId ?? '');
+  const updated = await acknowledgeStakeholder(issueKey, accountId);
+  return { ok: Boolean(updated), issueKey, accountId };
+});
+
+resolver.define('signChange', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
+  const signerId =
+    typeof req.payload?.signerId === 'string' && req.payload.signerId.trim()
+      ? req.payload.signerId.trim()
+      : ctxUser.accountId;
+  const signerName =
+    typeof req.payload?.signerName === 'string' && req.payload.signerName.trim()
+      ? req.payload.signerName.trim()
+      : 'Independent Reviewer';
+  const signerRole = (req.payload?.signerRole as SignerRole) ?? 'QA_LEAD';
+  const meaning =
+    typeof req.payload?.meaning === 'string' && req.payload.meaning.trim()
+      ? req.payload.meaning.trim()
+      : `${signerRole} Release Approval (21 CFR Part 11.50)`;
+  const decision = req.payload?.decision === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+  const rationale =
+    typeof req.payload?.rationale === 'string' && req.payload.rationale.trim()
+      ? req.payload.rationale.trim()
+      : 'Reviewed regulatory gates, SOP freshness, FMEA mitigations, and verification artifacts.';
+
+  return recordSignature({
+    issueKey,
+    signerId,
+    signerName,
+    signerRole,
+    meaning,
+    decision,
+    rationale,
+  });
+});
+
+resolver.define('verifyChain', async () => {
+  const ledger = await getLedger();
+  return verifyLedgerChain(ledger);
+});
+
+resolver.define('simulateTamper', async (req) => {
+  const ledger = await getLedger();
+  const targetIndex = typeof req.payload?.targetIndex === 'number' ? req.payload.targetIndex : 0;
+  return simulateTamperDetection(ledger, targetIndex);
+});
+
+resolver.define('exportEvidencePacket', async (req) => {
+  const { changes, ledger } = await ensureInitialized();
+  const issueKey = extractContextIssueKey(req);
+  const change = changes[issueKey];
+  if (!change) {
+    return { ok: false, error: `Change record ${issueKey} not found.` };
+  }
+  const compliance = evaluateCompliance(change, ledger);
+  const blastRadius = computeBlastRadius(
+    change,
+    change.isDemoRecord ? 'seeded-demo' : 'hybrid-graph-kvs'
+  );
+  const chainVerification = verifyLedgerChain(ledger);
+  const packet = buildAuditorEvidencePacket({
+    change,
+    compliance,
+    blastRadius,
+    chainVerification,
+    ledger,
+  });
+  return { ok: true, packet };
+});
+
+export const handler = resolver.getDefinitions();
+
+// Rovo Agent & Atlassian MCP (`rovo:mcp`) Action Exports
+export const checkComplianceAction = async (payload: Record<string, unknown>) =>
+  runCheckComplianceAction(payload);
+
+export const getBlastRadiusAction = async (payload: Record<string, unknown>) =>
+  runGetBlastRadiusAction(payload);
+
+export const verifyAuditChainAction = async (payload: Record<string, unknown>) =>
+  runVerifyAuditChainAction(payload);
+
+export const createSignoffPlanAction = async (payload: Record<string, unknown>) =>
+  runCreateSignoffPlanAction(payload);
+
+// Jira Issue Updated Trigger: flags stale SOP drift immediately on issue modification
+export const onIssueUpdated = async (event: { issue?: { key?: string; fields?: { updated?: string; summary?: string } } }) => {
+  const key = event?.issue?.key?.toUpperCase();
+  if (!key) return;
+  const existing = await getChange(key);
+  if (!existing) return;
+  await saveChange({
+    ...existing,
+    summary: event.issue?.fields?.summary ?? existing.summary,
+    lastModifiedAt: event.issue?.fields?.updated ?? new Date().toISOString(),
+  });
+};

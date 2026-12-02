@@ -1,0 +1,24 @@
+{
+  "name": "tracevault-forge",
+  "version": "1.0.0",
+  "description": "TraceVault — Deterministic Regulatory Change-Control, Blast-Radius & SHA-256 E-Signature Engine for Atlassian Forge (Codegeist 2026)",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.mts",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^6.1.0",
+    "@forge/bridge": "^5.4.0",
+    "@forge/kvs": "^1.0.0",
+    "@forge/react": "^11.4.0",
+    "@forge/resolver": "^1.6.10",
+    "react": "^18.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.2.0",
+    "typescript": "^5.7.2"
+  }
+}
