@@ -1,3 +1,4 @@
+import api, { route } from '@forge/api';
 import Resolver from '@forge/resolver';
 import {
   runCheckComplianceAction,
@@ -9,6 +10,7 @@ import {
 import { computeBlastRadius } from './core/blastRadius';
 import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
+import { INDUSTRY_PACKS, type IndustryPackId } from './core/industryPacks';
 import { simulateTamperDetection, verifyLedgerChain } from './core/ledger';
 import type { SignerRole } from './core/types';
 import { evaluateWorkflowTransition } from './core/workflowValidator';
@@ -85,6 +87,7 @@ resolver.define('getDashboard', async () => {
 
   return {
     meta,
+    industryPacks: INDUSTRY_PACKS,
     summary: {
       totalChanges: items.length,
       cleared: items.filter((i) => i.verdict === 'CLEARED').length,
@@ -136,7 +139,10 @@ resolver.define('getIssueCompliance', async (req) => {
 
 resolver.define('seedDemo', async (req) => {
   const resetAll = Boolean(req.payload?.resetAll);
-  const result = await seedDemoScenario(resetAll);
+  const rawPack = String(req.payload?.industryPack ?? 'medtech').toLowerCase();
+  const industryPack: IndustryPackId =
+    rawPack === 'aerospace' || rawPack === 'fintech' ? rawPack : 'medtech';
+  const result = await seedDemoScenario(resetAll, industryPack);
   return { ok: true, ...result };
 });
 
@@ -252,8 +258,11 @@ resolver.define('provisionLiveJira', async (req) => {
     typeof req.payload?.projectKey === 'string' && req.payload.projectKey.trim()
       ? req.payload.projectKey.trim()
       : undefined;
+  const rawPack = String(req.payload?.industryPack ?? 'medtech').toLowerCase();
+  const industryPack: IndustryPackId =
+    rawPack === 'aerospace' || rawPack === 'fintech' ? rawPack : 'medtech';
   const ctxUser = extractContextUser(req);
-  return provisionLiveJiraDemoIssues(projectKey, ctxUser.accountId);
+  return provisionLiveJiraDemoIssues(projectKey, ctxUser.accountId, industryPack);
 });
 
 resolver.define('exportEvidencePacket', async (req) => {
@@ -317,15 +326,84 @@ export const validateReleaseTransition = async (event: {
   });
 };
 
-// Jira Issue Updated Trigger: flags stale SOP drift immediately on issue modification
-export const onIssueUpdated = async (event: { issue?: { key?: string; fields?: { updated?: string; summary?: string } } }) => {
+// Live Compliance Sentinel (`avi:jira:updated:issue`):
+// Detects real-time edits on regulated Jira tickets, invalidates snapshot-bound e-signatures,
+// syncs Jira Issue Property (`tracevault.compliance`), and posts a 21 CFR Part 11 alert comment.
+export const onIssueUpdated = async (event: {
+  issue?: { key?: string; fields?: { updated?: string; summary?: string } };
+}) => {
   const key = event?.issue?.key?.toUpperCase();
   if (!key) return;
   const existing = await getChange(key);
   if (!existing) return;
-  await saveChange({
+
+  const ledger = await getLedger();
+  const beforeReport = evaluateCompliance(existing, ledger);
+
+  const updated = await saveChange({
     ...existing,
     summary: event.issue?.fields?.summary ?? existing.summary,
     lastModifiedAt: event.issue?.fields?.updated ?? new Date().toISOString(),
   });
+  const afterReport = evaluateCompliance(updated, ledger);
+
+  // 1. Sync Jira Issue Property so JQL & workflows reflect real-time compliance status
+  try {
+    await api
+      .asApp()
+      .requestJira(route`/rest/api/3/issue/${key}/properties/tracevault.compliance`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verdict: afterReport.verdict,
+          complianceScore: afterReport.complianceScore,
+          passedCount: afterReport.passedCount,
+          totalGates: afterReport.gates.length,
+          staleSignatureCount: afterReport.staleSignatureCount,
+          snapshotHash: afterReport.currentSnapshotHash.slice(0, 16),
+          evaluatedAt: afterReport.evaluatedAt,
+        }),
+      });
+  } catch {
+    // Non-fatal in unit tests or restricted projects
+  }
+
+  // 2. Post automated 21 CFR Part 11 Sentinel Alert Comment when CLEARED regresses or signatures invalidate
+  const regressedFromCleared = beforeReport.verdict === 'CLEARED' && afterReport.verdict !== 'CLEARED';
+  const newlyInvalidatedSigs =
+    afterReport.staleSignatureCount > beforeReport.staleSignatureCount;
+
+  if (regressedFromCleared || newlyInvalidatedSigs) {
+    const alertText =
+      `[TraceVault 21 CFR Part 11 Live Sentinel] Change ${key} was modified after approval. ` +
+      `Verdict locked: ${beforeReport.verdict} -> ${afterReport.verdict} (${afterReport.passedCount}/${afterReport.gates.length} gates). ` +
+      (afterReport.staleSignatureCount > 0
+        ? `${afterReport.staleSignatureCount} prior SHA-256 e-signature(s) automatically invalidated due to snapshot hash drift (${afterReport.currentSnapshotHash.slice(0, 12)}...). `
+        : '') +
+      `Blockers: ${afterReport.blockers.slice(0, 2).join(' | ')}`;
+
+    try {
+      await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          body: {
+            type: 'doc',
+            version: 1,
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: alertText }],
+              },
+            ],
+          },
+        }),
+      });
+    } catch {
+      // Non-fatal if comments restricted
+    }
+  }
 };

@@ -120,6 +120,8 @@ export interface ComplianceReport {
   complianceScore: number; // 0-100
   requiredIndependentSigners: number;
   validIndependentSigners: number;
+  staleSignatureCount: number;
+  currentSnapshotHash: string;
   gates: GateResult[];
   blockers: string[];
 }

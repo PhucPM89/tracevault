@@ -39,7 +39,17 @@ interface DashboardItem {
   isDemoRecord: boolean;
 }
 
+interface IndustryPackOption {
+  id: 'medtech' | 'aerospace' | 'fintech';
+  label: string;
+  standards: string;
+}
+
 interface DashboardPayload {
+  meta?: {
+    activeIndustryPack?: 'medtech' | 'aerospace' | 'fintech';
+  };
+  industryPacks?: IndustryPackOption[];
   summary: {
     totalChanges: number;
     cleared: number;
@@ -81,6 +91,15 @@ const kpiCard = xcss({
   borderStyle: 'solid',
 });
 
+const chainCard = xcss({
+  backgroundColor: 'elevation.surface.sunken',
+  padding: 'space.150',
+  borderRadius: 'radius.small',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+});
+
 const verdictAppearance = (v: ReleaseVerdict) =>
   v === 'CLEARED' ? ('success' as const) : v === 'IN_REVIEW' ? ('inprogress' as const) : ('removed' as const);
 
@@ -104,6 +123,7 @@ const CommandCenterApp = () => {
   } | null>(null);
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
   const [drillReport, setDrillReport] = useState<FdaDrillReport | null>(null);
+  const [selectedPack, setSelectedPack] = useState<'medtech' | 'aerospace' | 'fintech'>('medtech');
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -125,17 +145,24 @@ const CommandCenterApp = () => {
     void loadDashboard();
   }, [loadDashboard]);
 
-  const handleSeedDemo = async (resetAll: boolean) => {
+  const handleSeedDemo = async (
+    resetAll: boolean,
+    packOverride?: 'medtech' | 'aerospace' | 'fintech'
+  ) => {
+    const pack = packOverride ?? selectedPack;
+    setSelectedPack(pack);
     setBusy(true);
     try {
-      const res = await invoke<{ ok: boolean; changesCount: number; ledgerBlocks: number }>(
-        'seedDemo',
-        { resetAll }
-      );
+      const res = await invoke<{
+        ok: boolean;
+        changesCount: number;
+        ledgerBlocks: number;
+        industryPack: string;
+      }>('seedDemo', { resetAll, industryPack: pack });
       setStatusMessage({
         appearance: 'success',
-        title: resetAll ? 'Demo Environment Reset' : 'MedTech Demo Loaded',
-        body: `Loaded ${res.changesCount} regulated change requests (MED-401 BLOCKED, MED-402 IN_REVIEW, MED-403 CLEARED) and ${res.ledgerBlocks} verified SHA-256 signature blocks.`,
+        title: `Loaded ${pack.toUpperCase()} Regulation Pack`,
+        body: `Loaded ${res.changesCount} regulated change requests and ${res.ledgerBlocks} verified SHA-256 signature blocks for ${pack.toUpperCase()}.`,
       });
       setPacketMarkdown(null);
       await loadDashboard();
@@ -244,13 +271,14 @@ const CommandCenterApp = () => {
       const res = await invoke<{
         ok: boolean;
         projectKey?: string;
+        linksCreated?: number;
         created: Array<{ liveKey: string; initialVerdict: string }>;
         message: string;
-      }>('provisionLiveJira');
+      }>('provisionLiveJira', { industryPack: selectedPack });
       setStatusMessage({
         appearance: res.ok ? 'success' : 'warning',
         title: res.ok
-          ? `Provisioned ${res.created.length} Real Jira Tickets in ${res.projectKey}`
+          ? `Provisioned ${res.created.length} Real ${selectedPack.toUpperCase()} Jira Tickets in ${res.projectKey} (${res.linksCreated ?? 0} Graph Links)`
           : 'Live Jira Provisioning Notice',
         body: res.message,
       });
@@ -341,7 +369,7 @@ const CommandCenterApp = () => {
               Provision Live Jira Tickets
             </Button>
             <Button appearance="warning" isDisabled={busy} onClick={() => void handleRunFdaDrill()}>
-              Run FDA 483 Stress Drill (5 Vectors)
+              Run FDA 483 Stress Drill (6 Vectors)
             </Button>
             <Button appearance="primary" isDisabled={busy} onClick={() => void handleVerifyChain()}>
               Verify SHA-256 Chain
@@ -350,10 +378,44 @@ const CommandCenterApp = () => {
               Tamper Test
             </Button>
             <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSeedDemo(true)}>
-              Reset Demo
+              Reset Pack
             </Button>
           </Inline>
         </Inline>
+
+        <Box xcss={chainCard}>
+          <Inline spread="space-between" alignBlock="center">
+            <Stack space="space.050">
+              <Text weight="semibold">Specialized Industry Regulation Packs (Switch or Provision Real Jira Tickets)</Text>
+              <Text>
+                MedTech (FDA 21 CFR Part 11 / ISO 13485) · Aerospace (DO-178C DAL-A / AS9100D) · FinTech (SOX 404 / PCI-DSS 4.0)
+              </Text>
+            </Stack>
+            <Inline space="space.100">
+              <Button
+                appearance={selectedPack === 'medtech' ? 'primary' : 'subtle'}
+                isDisabled={busy}
+                onClick={() => void handleSeedDemo(false, 'medtech')}
+              >
+                MedTech (FDA)
+              </Button>
+              <Button
+                appearance={selectedPack === 'aerospace' ? 'primary' : 'subtle'}
+                isDisabled={busy}
+                onClick={() => void handleSeedDemo(false, 'aerospace')}
+              >
+                Aerospace (DO-178C)
+              </Button>
+              <Button
+                appearance={selectedPack === 'fintech' ? 'primary' : 'subtle'}
+                isDisabled={busy}
+                onClick={() => void handleSeedDemo(false, 'fintech')}
+              >
+                FinTech (SOX/PCI)
+              </Button>
+            </Inline>
+          </Inline>
+        </Box>
 
         {statusMessage && (
           <SectionMessage appearance={statusMessage.appearance} title={statusMessage.title}>
@@ -461,6 +523,32 @@ const CommandCenterApp = () => {
         <Stack space="space.150">
           <Heading as="h2">21 CFR Part 11 SHA-256 Electronic Signature Ledger</Heading>
           <Text>{data.chainVerification.reason} (Head: {data.chainVerification.headHash.slice(0, 24)}...)</Text>
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Box xcss={chainCard}>
+              <Stack space="space.050">
+                <Lozenge appearance="default">GENESIS</Lozenge>
+                <Text>000000000000...</Text>
+              </Stack>
+            </Box>
+            {data.ledger.slice(-5).map((blk, i, arr) => (
+              <Inline key={blk.blockHash} space="space.100" alignBlock="center">
+                <Text weight="bold">→</Text>
+                <Box xcss={chainCard}>
+                  <Stack space="space.050">
+                    <Inline space="space.050">
+                      <Lozenge appearance={i === arr.length - 1 ? 'success' : 'inprogress'} isBold>
+                        #{blk.index} {blk.issueKey}
+                      </Lozenge>
+                      {i === arr.length - 1 && <Lozenge appearance="new">HEAD</Lozenge>}
+                    </Inline>
+                    <Text>prev: {blk.prevHash.slice(0, 10)}...</Text>
+                    <Text weight="semibold">hash: {blk.blockHash.slice(0, 12)}...</Text>
+                    <Text>snap: {blk.changeSnapshotHash.slice(0, 10)}...</Text>
+                  </Stack>
+                </Box>
+              </Inline>
+            ))}
+          </Inline>
           <DynamicTable
             head={{
               cells: [

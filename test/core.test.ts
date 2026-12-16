@@ -16,6 +16,7 @@ import {
 } from '../src/core/compliance';
 import { buildMedTechDemoDataset } from '../src/core/demoSeed';
 import { runFdaInspectionSimulator } from '../src/core/fdaAuditSimulator';
+import { buildIndustryDataset, INDUSTRY_PACKS } from '../src/core/industryPacks';
 import {
   appendSignatureBlock,
   canonicalSerialize,
@@ -243,8 +244,8 @@ test('All 4 Rovo Agent & Atlassian MCP action handlers execute cleanly', async (
 
   const drill = await runFdaInspectionDrillAction({}, deps);
   assert.equal(drill.overallGrade, 'AUDIT-READY');
-  assert.equal(drill.vectorsBlocked, 5);
-  assert.equal(drill.vectorsTested, 5);
+  assert.equal(drill.vectorsBlocked, 6);
+  assert.equal(drill.vectorsTested, 6);
 });
 
 test('Jira Workflow Validator hard-blocks unapproved releases, allows intermediate transitions, and unlocks CLEARED changes', () => {
@@ -306,18 +307,57 @@ test('Jira Workflow Validator hard-blocks unapproved releases, allows intermedia
   assert.match(untrackedRegulated.errorMessage ?? '', /regulated label/i);
 });
 
-test('FDA 483 Adversarial Inspection Simulator catches 5/5 bypass vectors non-destructively', () => {
+test('FDA 483 Adversarial Inspection Simulator catches 6/6 bypass vectors non-destructively', () => {
   const { changes, ledger } = buildMedTechDemoDataset();
   const snapshotBefore = JSON.stringify({ changes, ledger });
 
   const report = runFdaInspectionSimulator(changes, ledger);
   assert.equal(report.overallGrade, 'AUDIT-READY');
-  assert.equal(report.vectorsTested, 5);
-  assert.equal(report.vectorsBlocked, 5);
+  assert.equal(report.vectorsTested, 6);
+  assert.equal(report.vectorsBlocked, 6);
   for (const v of report.vectors) {
     assert.equal(v.caught, true, `Expected vector ${v.id} (${v.vectorName}) to be caught`);
   }
 
   // Verify strictly non-destructive (zero mutation to persisted inputs)
   assert.equal(JSON.stringify({ changes, ledger }), snapshotBefore);
+});
+
+test('21 CFR Part 11.70 snapshot binding invalidates prior signatures on 1-word post-sign edit and re-locks workflow', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med403 = structuredClone(changes['MED-403']);
+  assert.equal(evaluateCompliance(med403, ledger).verdict, 'CLEARED');
+  assert.equal(
+    evaluateWorkflowTransition({ issueKey: 'MED-403', transitionName: 'Done', changes, ledger }).result,
+    true
+  );
+
+  // Silently mutate 1 word WITHOUT changing lastModifiedAt timestamp
+  med403.summary = `${med403.summary} (unapproved tweak)`;
+  const after = evaluateCompliance(med403, ledger);
+  assert.equal(after.verdict, 'BLOCKED');
+  assert.equal(after.staleSignatureCount, 2);
+  assert.equal(after.validIndependentSigners, 0);
+  assert.equal(after.gates.find((g) => g.gateId === 'G5')?.status, 'FAIL');
+
+  const locked = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    changes: { 'MED-403': med403 },
+    ledger,
+  });
+  assert.equal(locked.result, false);
+});
+
+test('All 3 Specialized Industry Regulation Packs (MedTech, Aerospace, FinTech) initialize cleanly with intact chains', () => {
+  assert.equal(INDUSTRY_PACKS.length, 3);
+  for (const pack of INDUSTRY_PACKS) {
+    const ds = buildIndustryDataset(pack.id);
+    assert.equal(verifyLedgerChain(ds.ledger).intact, true);
+    const [kBlocked, kReview, kCleared] = pack.sampleKeys;
+    assert.equal(evaluateCompliance(ds.changes[kBlocked], ds.ledger).verdict, 'BLOCKED');
+    assert.equal(evaluateCompliance(ds.changes[kReview], ds.ledger).verdict, 'IN_REVIEW');
+    assert.equal(evaluateCompliance(ds.changes[kCleared], ds.ledger).verdict, 'CLEARED');
+  }
 });

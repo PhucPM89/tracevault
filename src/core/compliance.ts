@@ -1,4 +1,4 @@
-import { verifyLedgerChain } from './ledger';
+import { computeChangeSnapshotHash, verifyLedgerChain } from './ledger';
 import type {
   ChangeRecord,
   ComplianceReport,
@@ -42,15 +42,18 @@ export function evaluateCompliance(
   ledger: ESignatureBlock[],
   evaluatedAt = new Date().toISOString()
 ): ComplianceReport {
+  const currentSnapshotHash = computeChangeSnapshotHash(change);
   const issueSignatures = ledger.filter((b) => b.issueKey === change.issueKey);
   const approvedSigs = issueSignatures.filter((b) => b.decision === 'APPROVED');
+  const freshApprovedSigs = approvedSigs.filter((s) => s.changeSnapshotHash === currentSnapshotHash);
+  const staleApprovedSigs = approvedSigs.filter((s) => s.changeSnapshotHash !== currentSnapshotHash);
   const rejectedSigs = issueSignatures.filter((b) => b.decision === 'REJECTED');
 
-  // --- G1: Separation of Duties (21 CFR 11.10(g) / SOC2 CC6.1) ---
+  // --- G1: Separation of Duties & Cryptographic Snapshot-Bound Sign-Off (21 CFR 11.10(g) / 11.70) ---
   const selfApprovals = approvedSigs.filter((s) => s.signerId === change.authorId);
   const distinctIndependentSigners = new Map<string, ESignatureBlock>();
   const distinctIndependentRoles = new Set<SignerRole>();
-  for (const sig of approvedSigs) {
+  for (const sig of freshApprovedSigs) {
     if (sig.signerId !== change.authorId) {
       distinctIndependentSigners.set(sig.signerId, sig);
       distinctIndependentRoles.add(sig.signerRole);
@@ -69,9 +72,14 @@ export function evaluateCompliance(
       `Active rejection on record by ${latestRejection.signerName} (${latestRejection.signerRole}): "${latestRejection.rationale}".`
     );
   }
+  if (staleApprovedSigs.length > 0 && freshApprovedSigs.length < requiredSigners) {
+    g1Findings.push(
+      `21 CFR 11.70 Signature Invalidation: ${staleApprovedSigs.length} prior e-signature(s) bound to an older snapshot hash were invalidated when ${change.issueKey} was modified. Re-signing required.`
+    );
+  }
   if (distinctIndependentSigners.size < requiredSigners) {
     g1Findings.push(
-      `${change.riskClass} change requires ${requiredSigners} independent signer(s); found ${distinctIndependentSigners.size}.`
+      `${change.riskClass} change requires ${requiredSigners} fresh independent signer(s); found ${distinctIndependentSigners.size}.`
     );
   }
   if (change.riskClass === 'Class III' && distinctIndependentRoles.size < 2) {
@@ -165,23 +173,27 @@ export function evaluateCompliance(
     findings: g4Findings,
   };
 
-  // --- G5: SHA-256 Electronic Signature Chain Integrity (21 CFR 11.70) ---
+  // --- G5: SHA-256 Electronic Signature Chain & Snapshot Binding (21 CFR 11.70) ---
   const chainCheck = verifyLedgerChain(ledger);
   const g5Findings: string[] = [];
   if (!chainCheck.intact) {
     g5Findings.push(`Audit chain integrity breach: ${chainCheck.reason}`);
   }
-  if (approvedSigs.length === 0) {
-    g5Findings.push(`No cryptographic electronic signature block recorded for ${change.issueKey}.`);
+  if (staleApprovedSigs.length > 0 && freshApprovedSigs.length === 0) {
+    g5Findings.push(
+      `Snapshot hash drift detected: ${staleApprovedSigs.length} prior signature(s) bound to ${staleApprovedSigs[0].changeSnapshotHash.slice(0, 12)}... do not match current revision ${currentSnapshotHash.slice(0, 12)}...`
+    );
+  } else if (freshApprovedSigs.length === 0) {
+    g5Findings.push(`No cryptographic electronic signature block recorded for current revision of ${change.issueKey}.`);
   }
   const g5: GateResult = {
     gateId: 'G5',
-    name: 'SHA-256 Electronic Signature Chain Integrity',
+    name: 'SHA-256 Electronic Signature Chain & Snapshot Binding',
     regulationRef: 'FDA 21 CFR Part 11.50 & 11.70',
     status: g5Findings.length === 0 ? 'PASS' : 'FAIL',
     summary:
       g5Findings.length === 0
-        ? `Chain intact (${chainCheck.verifiedBlocks}/${chainCheck.totalBlocks} blocks verified; ${approvedSigs.length} block(s) for ${change.issueKey}).`
+        ? `Chain intact (${chainCheck.verifiedBlocks}/${chainCheck.totalBlocks} blocks) & ${freshApprovedSigs.length} signature(s) bound to snapshot ${currentSnapshotHash.slice(0, 10)}...`
         : g5Findings[0],
     findings: g5Findings,
   };
@@ -227,6 +239,7 @@ export function evaluateCompliance(
       g3.status === 'FAIL' ||
       g4.status === 'FAIL' ||
       !chainCheck.intact ||
+      (staleApprovedSigs.length > 0 && freshApprovedSigs.length === 0) ||
       selfApprovals.length > 0 ||
       rejectedSigs.length > 0;
     verdict = hasHardBlocker ? 'BLOCKED' : 'IN_REVIEW';
@@ -241,6 +254,8 @@ export function evaluateCompliance(
     complianceScore,
     requiredIndependentSigners: requiredSigners,
     validIndependentSigners: distinctIndependentSigners.size,
+    staleSignatureCount: staleApprovedSigs.length,
+    currentSnapshotHash,
     gates,
     blockers,
   };
@@ -311,10 +326,17 @@ export function buildSignoffPlan(
     }
   }
 
-  // 5. Route independent cryptographic e-signatures
+  // 5. Route independent cryptographic e-signatures (only count signatures bound to current snapshot)
+  const currentSnapshotHash = computeChangeSnapshotHash(change);
   const signedRoles = new Set(
     ledger
-      .filter((b) => b.issueKey === change.issueKey && b.decision === 'APPROVED' && b.signerId !== change.authorId)
+      .filter(
+        (b) =>
+          b.issueKey === change.issueKey &&
+          b.decision === 'APPROVED' &&
+          b.signerId !== change.authorId &&
+          b.changeSnapshotHash === currentSnapshotHash
+      )
       .map((b) => b.signerRole)
   );
 

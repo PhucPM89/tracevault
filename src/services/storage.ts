@@ -1,5 +1,5 @@
 import { kvs } from '@forge/kvs';
-import { buildMedTechDemoDataset } from '../core/demoSeed';
+import { buildIndustryDataset, type IndustryPackId } from '../core/industryPacks';
 import { appendSignatureBlock } from '../core/ledger';
 import type {
   ChangeRecord,
@@ -13,6 +13,7 @@ const META_KEY = 'tracevault:meta:v1';
 
 export interface StoreMeta {
   demoSeeded: boolean;
+  activeIndustryPack?: IndustryPackId;
   seededAt?: string;
   lastUpdatedAt: string;
 }
@@ -70,11 +71,15 @@ async function touchMeta(patch?: Partial<StoreMeta>): Promise<void> {
  * Loads the deterministic FDA 21 CFR Part 11 MedTech demo scenario into Forge KVS.
  * Preserves any non-demo live Jira issues already tracked unless reset=true.
  */
-export async function seedDemoScenario(resetAll = false): Promise<{
+export async function seedDemoScenario(
+  resetAll = false,
+  industryPack: IndustryPackId = 'medtech'
+): Promise<{
   changesCount: number;
   ledgerBlocks: number;
+  industryPack: IndustryPackId;
 }> {
-  const demo = buildMedTechDemoDataset();
+  const demo = buildIndustryDataset(industryPack);
   const existing = resetAll ? {} : await getAllChanges();
   const merged: Record<string, ChangeRecord> = {
     ...existing,
@@ -84,11 +89,13 @@ export async function seedDemoScenario(resetAll = false): Promise<{
   await kvs.set(LEDGER_KEY, demo.ledger);
   await touchMeta({
     demoSeeded: true,
+    activeIndustryPack: industryPack,
     seededAt: new Date().toISOString(),
   });
   return {
     changesCount: Object.keys(merged).length,
     ledgerBlocks: demo.ledger.length,
+    industryPack,
   };
 }
 

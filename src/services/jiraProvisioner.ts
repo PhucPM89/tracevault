@@ -1,5 +1,6 @@
 import api, { route } from '@forge/api';
-import { buildMedTechDemoDataset } from '../core/demoSeed';
+import { evaluateCompliance } from '../core/compliance';
+import { buildIndustryDataset, INDUSTRY_PACKS, type IndustryPackId } from '../core/industryPacks';
 import { appendSignatureBlock } from '../core/ledger';
 import type { ChangeRecord } from '../core/types';
 import { getLedger, saveChange, saveLedger } from './storage';
@@ -14,8 +15,10 @@ export interface ProvisionedJiraTicket {
 
 export interface LiveJiraProvisionResult {
   ok: boolean;
+  industryPack: IndustryPackId;
   projectKey?: string;
   projectName?: string;
+  linksCreated: number;
   created: ProvisionedJiraTicket[];
   message: string;
 }
@@ -36,7 +39,8 @@ interface JiraProjectSummary {
  */
 export async function provisionLiveJiraDemoIssues(
   requestedProjectKey?: string,
-  currentUserAccountId?: string
+  currentUserAccountId?: string,
+  industryPack: IndustryPackId = 'medtech'
 ): Promise<LiveJiraProvisionResult> {
   try {
     const projRes = await api
@@ -46,6 +50,8 @@ export async function provisionLiveJiraDemoIssues(
     if (!projRes.ok) {
       return {
         ok: false,
+        industryPack,
+        linksCreated: 0,
         created: [],
         message: `Unable to list Jira projects (HTTP ${projRes.status}). Ensure at least one Jira project exists on this site.`,
       };
@@ -56,6 +62,8 @@ export async function provisionLiveJiraDemoIssues(
     if (projects.length === 0) {
       return {
         ok: false,
+        industryPack,
+        linksCreated: 0,
         created: [],
         message: 'No Jira projects found on this site. Create any Jira project first, then click Provision Live Jira Tickets.',
       };
@@ -66,7 +74,6 @@ export async function provisionLiveJiraDemoIssues(
         ? projects.find((p) => p.key.toUpperCase() === requestedProjectKey.trim().toUpperCase())
         : undefined) ?? projects[0];
 
-    // Pick a valid issue type (prefer Task, fallback to first non-subtask type)
     let issueTypeName = 'Task';
     try {
       const metaRes = await api
@@ -84,26 +91,28 @@ export async function provisionLiveJiraDemoIssues(
       // Default to Task
     }
 
-    const demo = buildMedTechDemoDataset();
+    const demo = buildIndustryDataset(industryPack);
+    const packMeta = INDUSTRY_PACKS.find((p) => p.id === industryPack) ?? INDUSTRY_PACKS[0];
+    const [kBlocked, kReview, kCleared] = packMeta.sampleKeys;
     const templates: Array<{
-      templateKey: 'MED-401' | 'MED-402' | 'MED-403';
+      templateKey: string;
       initialVerdict: 'BLOCKED' | 'IN_REVIEW' | 'CLEARED';
       labels: string[];
     }> = [
       {
-        templateKey: 'MED-401',
+        templateKey: kBlocked,
         initialVerdict: 'BLOCKED',
-        labels: ['regulated', 'fda-21cfr11', 'class-iii', 'tracevault-live'],
+        labels: ['regulated', 'fda-21cfr11', 'class-iii', `pack-${industryPack}`, 'tracevault-live'],
       },
       {
-        templateKey: 'MED-402',
+        templateKey: kReview,
         initialVerdict: 'IN_REVIEW',
-        labels: ['regulated', 'fda-21cfr11', 'class-ii', 'tracevault-live'],
+        labels: ['regulated', 'fda-21cfr11', 'class-ii', `pack-${industryPack}`, 'tracevault-live'],
       },
       {
-        templateKey: 'MED-403',
+        templateKey: kCleared,
         initialVerdict: 'CLEARED',
-        labels: ['regulated', 'fda-21cfr11', 'class-iii', 'tracevault-live'],
+        labels: ['regulated', 'fda-21cfr11', 'class-iii', `pack-${industryPack}`, 'tracevault-live'],
       },
     ];
 
@@ -133,7 +142,7 @@ export async function provisionLiveJiraDemoIssues(
                   content: [
                     {
                       type: 'text',
-                      text: `${tpl.description} (Provisioned by TraceVault for live FDA 21 CFR Part 11 / ISO 13485 testing. Edit this issue to watch real-time Stale-SOP Drift detection trigger automatically.)`,
+                      text: `${tpl.description} (Provisioned by TraceVault [${packMeta.label}]. Edit this issue to watch real-time 21 CFR Part 11 Stale-SOP Drift & Snapshot Signature Invalidation trigger automatically.)`,
                     },
                   ],
                 },
@@ -147,8 +156,10 @@ export async function provisionLiveJiraDemoIssues(
         const errText = await createRes.text();
         return {
           ok: created.length > 0,
+          industryPack,
           projectKey: targetProject.key,
           projectName: targetProject.name,
+          linksCreated: 0,
           created,
           message: `Created ${created.length} tickets before Jira returned HTTP ${createRes.status}: ${errText.slice(0, 180)}`,
         };
@@ -158,12 +169,11 @@ export async function provisionLiveJiraDemoIssues(
       const liveKey = createdJson.key.toUpperCase();
       const nowIso = new Date().toISOString();
 
-      // Anchor timestamps cleanly so BLOCKED stays drifted while CLEARED stays fresh
       const liveRecord: ChangeRecord = {
         ...tpl,
         issueKey: liveKey,
         authorId:
-          item.templateKey === 'MED-401' && currentUserAccountId
+          item.initialVerdict === 'BLOCKED' && currentUserAccountId
             ? currentUserAccountId
             : tpl.authorId,
         lastModifiedAt:
@@ -174,7 +184,6 @@ export async function provisionLiveJiraDemoIssues(
       };
       await saveChange(liveRecord);
 
-      // Copy corresponding independent e-signatures onto the live IN_REVIEW / CLEARED Jira keys
       const matchingDemoSigs = demo.ledger.filter((b) => b.issueKey === item.templateKey);
       for (const sig of matchingDemoSigs) {
         const appended = appendSignatureBlock(ledger, {
@@ -191,6 +200,28 @@ export async function provisionLiveJiraDemoIssues(
         }
       }
 
+      // Sync Jira Issue Property (`tracevault.compliance`) so JQL / Workflows can read verdict directly
+      try {
+        const report = evaluateCompliance(liveRecord, ledger);
+        await api
+          .asUser()
+          .requestJira(route`/rest/api/3/issue/${liveKey}/properties/tracevault.compliance`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              verdict: report.verdict,
+              complianceScore: report.complianceScore,
+              passedCount: report.passedCount,
+              totalGates: report.gates.length,
+              snapshotHash: report.currentSnapshotHash.slice(0, 16),
+              industryPack,
+              evaluatedAt: report.evaluatedAt,
+            }),
+          });
+      } catch {
+        // Non-fatal if issue property endpoint restricted
+      }
+
       created.push({
         templateKey: item.templateKey,
         liveKey,
@@ -202,16 +233,47 @@ export async function provisionLiveJiraDemoIssues(
 
     await saveLedger(ledger);
 
+    // Wire REAL Jira Issue Links (`Relates`) across the 3 created tickets for live Teamwork Graph / Blast Radius edges
+    let linksCreated = 0;
+    if (created.length >= 2) {
+      const pairs: Array<[string, string]> = [
+        [created[0].liveKey, created[1].liveKey],
+        ...(created.length >= 3 ? [[created[1].liveKey, created[2].liveKey] as [string, string]] : []),
+      ];
+      for (const [outwardKey, inwardKey] of pairs) {
+        try {
+          const linkRes = await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              type: { name: 'Relates' },
+              inwardIssue: { key: inwardKey },
+              outwardIssue: { key: outwardKey },
+            }),
+          });
+          if (linkRes.ok) {
+            linksCreated++;
+          }
+        } catch {
+          // Ignore if link type name differs on custom Jira site
+        }
+      }
+    }
+
     return {
       ok: true,
+      industryPack,
       projectKey: targetProject.key,
       projectName: targetProject.name,
+      linksCreated,
       created,
-      message: `Provisioned ${created.length} REAL Jira tickets in project ${targetProject.key} (${created.map((c) => `${c.liveKey} [${c.initialVerdict}]`).join(', ')}). Open any ticket to test TraceVault live, edit it to trigger Stale-SOP Drift, or attach TraceVault Release Lock to your workflow!`,
+      message: `Provisioned ${created.length} REAL ${packMeta.label} Jira tickets in ${targetProject.key} (${created.map((c) => `${c.liveKey} [${c.initialVerdict}]`).join(', ')}) with ${linksCreated} live cross-issue graph links! Edit ${created[2]?.liveKey ?? created[0].liveKey} in Jira to watch Live Compliance Sentinel auto-revoke stale signatures & post a 21 CFR Part 11 alert comment.`,
     };
   } catch (err) {
     return {
       ok: false,
+      industryPack,
+      linksCreated: 0,
       created: [],
       message: `Live Jira provisioning failed: ${err instanceof Error ? err.message : String(err)}`,
     };

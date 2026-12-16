@@ -54,7 +54,7 @@ modules:
         - Summarize the checklist and gate status for MED-401
         - Show the Teamwork Graph impact map and linked SOPs for MED-401
         - Verify the SHA-256 signature hash-chain status
-        - Run the 5-vector self-test drill and show results
+        - Run the 6-vector self-test drill and show results
       actions:
         - check-change-compliance
         - get-blast-radius

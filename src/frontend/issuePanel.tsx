@@ -417,6 +417,9 @@ const IssuePanelApp = () => {
               SHA-256 Chain: <Lozenge appearance={chainVerification.intact ? 'success' : 'removed'}>{chainVerification.intact ? 'INTACT' : 'BROKEN'}</Lozenge>
             </Text>
             <Text>
+              Snapshot: <Lozenge appearance={compliance.staleSignatureCount > 0 ? 'removed' : 'default'}>{compliance.currentSnapshotHash.slice(0, 10)}...</Lozenge>
+            </Text>
+            <Text>
               Graph Source: <Lozenge appearance="default">{blastRadius.graphSource}</Lozenge>
             </Text>
             <Button
@@ -427,6 +430,13 @@ const IssuePanelApp = () => {
               Test Release Lock (Workflow Validator)
             </Button>
           </Inline>
+          {compliance.staleSignatureCount > 0 && (
+            <SectionMessage appearance="error" title="21 CFR Part 11.70 Snapshot Drift — Prior Signatures Invalidated">
+              <Text>
+                {compliance.staleSignatureCount} prior electronic signature(s) were cryptographically bound to an earlier revision hash and have been automatically revoked. Re-sign the current revision ({compliance.currentSnapshotHash.slice(0, 12)}...) to unlock release.
+              </Text>
+            </SectionMessage>
+          )}
         </Stack>
       </Box>
 
@@ -541,6 +551,40 @@ const IssuePanelApp = () => {
               <SectionMessage appearance="information" title={`Blast Radius: ${blastRadius.tier} (${blastRadius.blastScore}/100)`}>
                 <Text>{blastRadius.impactSummary}</Text>
               </SectionMessage>
+
+              <Box xcss={cardStyle}>
+                <Stack space="space.100">
+                  <Text weight="semibold">Multi-Hop Teamwork Graph Dependency Topology (Hop 0 → Hop 1 → Hop 2–3)</Text>
+                  <Inline space="space.150" alignBlock="center" shouldWrap>
+                    <Box xcss={cardStyle}>
+                      <Stack space="space.050">
+                        <Lozenge appearance="new" isBold>HOP 0 · CHANGE</Lozenge>
+                        <Text weight="semibold">{change.issueKey}</Text>
+                        <Lozenge appearance={verdictAppearance(compliance.verdict)}>{compliance.verdict}</Lozenge>
+                      </Stack>
+                    </Box>
+                    <Text weight="bold">→</Text>
+                    <Box xcss={cardStyle}>
+                      <Stack space="space.050">
+                        <Lozenge appearance="inprogress" isBold>HOP 1 · SOPs & RISKS</Lozenge>
+                        <Text>{change.sops.length} SOP(s) · {blastRadius.staleSops} stale</Text>
+                        <Text>{blastRadius.highRpnHazards} high-RPN hazard(s)</Text>
+                      </Stack>
+                    </Box>
+                    <Text weight="bold">→</Text>
+                    <Box xcss={cardStyle}>
+                      <Stack space="space.050">
+                        <Lozenge appearance={blastRadius.unacknowledgedOwners > 0 ? 'removed' : 'success'} isBold>
+                          HOP 2–3 · DOWNSTREAM OWNERS
+                        </Lozenge>
+                        <Text>{blastRadius.hiddenDownstreamOwners} multi-hop owner(s)</Text>
+                        <Text>{blastRadius.unacknowledgedOwners} awaiting ack</Text>
+                      </Stack>
+                    </Box>
+                  </Inline>
+                </Stack>
+              </Box>
+
               <DynamicTable
                 head={{
                   cells: [

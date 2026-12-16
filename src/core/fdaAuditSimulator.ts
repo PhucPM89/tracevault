@@ -166,6 +166,29 @@ export function runFdaInspectionSimulator(
       : 'BREACH: Blocked ticket transitioned to Done.',
   });
 
+  // Vector 6: Post-Sign Silent Mutation Attack (FDA 21 CFR 11.70 Snapshot Binding)
+  // Mutates 1 word in CLEARED ticket summary WITHOUT touching lastModifiedAt timestamp!
+  const silentMutated: ChangeRecord = {
+    ...clearedRecord,
+    summary: `${clearedRecord.summary} [SILENT POST-SIGN EDIT]`,
+  };
+  const silentReport = evaluateCompliance(silentMutated, ledger);
+  const snapshotCaught =
+    silentReport.verdict === 'BLOCKED' &&
+    silentReport.staleSignatureCount > 0 &&
+    silentReport.validIndependentSigners === 0;
+  vectors.push({
+    id: 'ATK-06',
+    vectorName: 'Post-Sign Silent Ticket Mutation',
+    regulationRef: 'FDA 21 CFR 11.70 (Signature-to-Record Binding)',
+    attackDescription: `Altered 1 phrase in CLEARED ticket ${clearedRecord.issueKey} after dual sign-off without changing timestamps.`,
+    caught: snapshotCaught,
+    enforcementLayer: 'Gate G1 + G5 SHA-256 Snapshot Binding',
+    evidence: snapshotCaught
+      ? `INVALIDATED: ${silentReport.staleSignatureCount} prior e-signature(s) auto-revoked; snapshot ${silentReport.currentSnapshotHash.slice(0, 12)}... mismatch forced verdict CLEARED -> BLOCKED.`
+      : 'BREACH: Post-sign edit kept stale signatures valid.',
+  });
+
   const vectorsBlocked = vectors.filter((v) => v.caught).length;
   const overallGrade = vectorsBlocked === vectors.length ? 'AUDIT-READY' : 'ACTION-REQUIRED';
 
@@ -176,7 +199,7 @@ export function runFdaInspectionSimulator(
     vectorsBlocked,
     summary:
       overallGrade === 'AUDIT-READY'
-        ? `FDA 483 Adversarial Drill PASSED: ${vectorsBlocked}/${vectors.length} regulatory bypass attacks blocked deterministically with zero external LLM guesswork.`
+        ? `FDA 483 Adversarial Drill PASSED: ${vectorsBlocked}/${vectors.length} regulatory bypass attacks blocked deterministically (including 21 CFR 11.70 post-sign snapshot invalidation).`
         : `FDA 483 Adversarial Drill detected gaps: ${vectorsBlocked}/${vectors.length} attacks blocked.`,
     vectors,
   };
