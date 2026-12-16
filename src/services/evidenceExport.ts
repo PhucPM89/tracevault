@@ -1,11 +1,11 @@
-import { computeRpn } from '../core/compliance.ts';
+import { computeRpn } from '../core/compliance';
 import type {
   BlastRadiusReport,
   ChainVerificationResult,
   ChangeRecord,
   ComplianceReport,
   ESignatureBlock,
-} from '../core/types.ts';
+} from '../core/types';
 
 export interface AuditorEvidencePacket {
   packetId: string;

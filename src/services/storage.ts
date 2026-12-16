@@ -1,11 +1,11 @@
 import { kvs } from '@forge/kvs';
-import { buildMedTechDemoDataset } from '../core/demoSeed.ts';
-import { appendSignatureBlock } from '../core/ledger.ts';
+import { buildMedTechDemoDataset } from '../core/demoSeed';
+import { appendSignatureBlock } from '../core/ledger';
 import type {
   ChangeRecord,
   ESignatureBlock,
   SignerRole,
-} from '../core/types.ts';
+} from '../core/types';
 
 const CHANGES_INDEX_KEY = 'tracevault:changes:v1';
 const LEDGER_KEY = 'tracevault:ledger:v1';

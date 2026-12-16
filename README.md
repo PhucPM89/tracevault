@@ -22,11 +22,12 @@ Regulated teams run engineering in Jira and SOPs in Confluence, yet still verify
 ```mermaid
 flowchart LR
     Jira["Jira Issue Panel & Global Command Center (@forge/react)"] --> Resolver["Forge Resolver (nodejs24.x)"]
-    Rovo["Rovo Agent & Atlassian MCP (rovo:agent + rovo:mcp)"] --> Actions["4 Deterministic Forge Actions"]
-    Trigger["Jira Issue Updated Trigger"] --> Storage["Forge KVS Storage"]
-    Resolver --> Core["Deterministic Core Engine"]
+    Validator["Jira Workflow Validator (Hard Release Lock)"] --> Core["Deterministic Core Engine"]
+    Rovo["Rovo Agent & Atlassian MCP (rovo:agent + rovo:mcp)"] --> Actions["5 Deterministic Forge Actions"]
+    Trigger["Jira Issue Updated Trigger (Live SOP Drift)"] --> Storage["Forge KVS Storage"]
+    Resolver --> Core
     Actions --> Core
-    Core --> G1G6["6 Regulatory Gates (G1-G6)"]
+    Core --> G1G6["6 Regulatory Gates (G1-G6) + 5-Vector FDA 483 Drill"]
     Core --> Blast["Multi-Hop Blast-Radius Scorer"]
     Core --> Chain["SHA-256 Hash-Chained E-Signature Ledger"]
     Resolver --> Graph["Teamwork Graph + Jira/Confluence REST"]
@@ -57,16 +58,17 @@ TraceVault auto-seeds a realistic **MedTech FDA 21 CFR Part 11** dataset on firs
 
 ### Live Tests to Try
 1. **Command Center (`Jira → Apps → TraceVault Command Center`):**
-   - Click **Verify SHA-256 Chain** → confirms cryptographic integrity from genesis.
-   - Click **Run Tamper Detection Test** → injects 1 unauthorized edit in memory and proves the verifier flags the exact tampered block immediately.
-   - Click **Audit Packet** on any row → compiles an inspection-ready 21 CFR Part 11 Markdown evidence packet.
+   - Click **Provision Live Jira Tickets** → creates **3 real Jira issues** in your project (`BLOCKED`, `IN_REVIEW`, `CLEARED`), immediately wiring live `avi:jira:updated:issue` Stale-SOP Drift detection!
+   - Click **Run FDA 483 Stress Drill (5 Vectors)** → executes 5 non-destructive adversarial regulatory attacks live in memory (SoD self-approval, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 tamper, and unauthorized Jira workflow release bypass) and proves **5/5 BLOCKED**.
+   - Click **Test Lock** on any row → runs the real `jira:workflowValidator` release gate check live (`BLOCKED` on `MED-401`, `ALLOWED` on `MED-403`).
+   - Click **Verify SHA-256 Chain** / **Tamper Test** / **Audit Packet** to inspect cryptographic integrity and compile an inspection-ready 21 CFR Part 11 Markdown evidence dossier.
 2. **Jira Issue Panel (`TraceVault — Change-Control & Blast Radius`):**
-   - Open any Jira issue (or switch between `MED-401`, `MED-402`, `MED-403` right in the panel).
+   - Open any Jira issue (including newly provisioned real tickets or `MED-401`..`MED-403`).
+   - Click **Test Release Lock (Workflow Validator)** → watch Jira's hard release lock reject `MED-401`, then remediate G1–G6 and watch it unlock!
    - Click **Test Author Self-Approval (Should Block)** → deterministic SoD guard rejects self-signing immediately.
-   - Remediate `MED-401` step-by-step (Mark SOP Reviewed → Verify Mitigation → Mark QA Verified → Acknowledge Owners → Capture 2 independent SHA-256 e-signatures) and watch it transition live from `BLOCKED` → `IN_REVIEW` → `CLEARED`.
 3. **Rovo Agent & Atlassian MCP (`skill.md`):**
-   - Ask **TraceVault Regulatory Auditor**: *"Is MED-401 safe to release to production?"* or *"Generate a sign-off remediation plan for MED-401"*.
-   - Connect any MCP-compatible IDE/agent using [`skill.md`](./skill.md) to invoke `check-change-compliance`, `get-blast-radius`, `verify-audit-chain`, and `create-signoff-plan`.
+   - Ask **TraceVault Regulatory Auditor**: *"Is MED-401 safe to release to production?"* or *"Run the 5-vector FDA 483 adversarial inspection drill"*.
+   - Connect any MCP-compatible IDE/agent using [`skill.md`](./skill.md) to invoke `check-change-compliance`, `get-blast-radius`, `verify-audit-chain`, `create-signoff-plan`, and `run-fda-inspection-drill`.
 
 ---
 

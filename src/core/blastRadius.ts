@@ -1,5 +1,5 @@
-import { computeRpn, FMEA_RPN_THRESHOLD } from './compliance.ts';
-import type { BlastRadiusReport, BlastTier, ChangeRecord } from './types.ts';
+import { computeRpn, FMEA_RPN_THRESHOLD } from './compliance';
+import type { BlastRadiusReport, BlastTier, ChangeRecord } from './types';
 
 function parseTs(iso: string): number {
   const t = Date.parse(iso);

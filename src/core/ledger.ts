@@ -5,7 +5,7 @@ import type {
   ESignatureBlock,
   ESignaturePayload,
   SignerRole,
-} from './types.ts';
+} from './types';
 
 export const GENESIS_HASH = '0'.repeat(64);
 

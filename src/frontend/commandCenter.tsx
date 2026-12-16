@@ -53,6 +53,25 @@ interface DashboardPayload {
   items: DashboardItem[];
 }
 
+interface FdaDrillVector {
+  id: string;
+  vectorName: string;
+  regulationRef: string;
+  attackDescription: string;
+  caught: boolean;
+  enforcementLayer: string;
+  evidence: string;
+}
+
+interface FdaDrillReport {
+  executedAt: string;
+  overallGrade: 'AUDIT-READY' | 'ACTION-REQUIRED';
+  vectorsTested: number;
+  vectorsBlocked: number;
+  summary: string;
+  vectors: FdaDrillVector[];
+}
+
 const kpiCard = xcss({
   backgroundColor: 'elevation.surface.raised',
   padding: 'space.200',
@@ -84,6 +103,7 @@ const CommandCenterApp = () => {
     body: string;
   } | null>(null);
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
+  const [drillReport, setDrillReport] = useState<FdaDrillReport | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -180,6 +200,68 @@ const CommandCenterApp = () => {
     }
   };
 
+  const handleRunFdaDrill = async () => {
+    setBusy(true);
+    try {
+      const res = await invoke<FdaDrillReport>('runFdaDrill');
+      setDrillReport(res);
+      setStatusMessage({
+        appearance: res.overallGrade === 'AUDIT-READY' ? 'success' : 'error',
+        title: `FDA 483 Adversarial Inspection Drill: ${res.overallGrade} (${res.vectorsBlocked}/${res.vectorsTested} Blocked)`,
+        body: res.summary,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestWorkflowLock = async (issueKey: string) => {
+    setBusy(true);
+    try {
+      const res = await invoke<{
+        issueKey: string;
+        transitionName: string;
+        result: boolean;
+        errorMessage?: string;
+      }>('testWorkflowLock', { issueKey, transitionName: 'Release to Production', toStatusName: 'Done' });
+      setStatusMessage({
+        appearance: res.result ? 'success' : 'warning',
+        title: res.result
+          ? `Workflow Validator ALLOWED Release (${res.issueKey})`
+          : `Workflow Validator HARD-BLOCKED Release (${res.issueKey})`,
+        body: res.result
+          ? `All 6 FDA 21 CFR Part 11 gates & SHA-256 signatures verified. Jira transition "${res.transitionName}" is unlocked.`
+          : res.errorMessage ?? 'Transition rejected by TraceVault Release Lock.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleProvisionLiveJira = async () => {
+    setBusy(true);
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        projectKey?: string;
+        created: Array<{ liveKey: string; initialVerdict: string }>;
+        message: string;
+      }>('provisionLiveJira');
+      setStatusMessage({
+        appearance: res.ok ? 'success' : 'warning',
+        title: res.ok
+          ? `Provisioned ${res.created.length} Real Jira Tickets in ${res.projectKey}`
+          : 'Live Jira Provisioning Notice',
+        body: res.message,
+      });
+      if (res.ok) {
+        await loadDashboard();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <Box padding="space.300">
@@ -211,13 +293,22 @@ const CommandCenterApp = () => {
       {
         key: 'export',
         content: (
-          <Button
-            appearance="subtle"
-            isDisabled={busy}
-            onClick={() => void handleExportPacket(item.issueKey)}
-          >
-            Audit Packet
-          </Button>
+          <Inline space="space.050">
+            <Button
+              appearance="subtle"
+              isDisabled={busy}
+              onClick={() => void handleTestWorkflowLock(item.issueKey)}
+            >
+              Test Lock
+            </Button>
+            <Button
+              appearance="subtle"
+              isDisabled={busy}
+              onClick={() => void handleExportPacket(item.issueKey)}
+            >
+              Audit Packet
+            </Button>
+          </Inline>
         ),
       },
     ],
@@ -246,17 +337,20 @@ const CommandCenterApp = () => {
             </Text>
           </Stack>
           <Inline space="space.100">
-            <Button appearance="primary" isDisabled={busy} onClick={() => void handleSeedDemo(false)}>
-              Load MedTech Demo
+            <Button appearance="primary" isDisabled={busy} onClick={() => void handleProvisionLiveJira()}>
+              Provision Live Jira Tickets
             </Button>
-            <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSeedDemo(true)}>
-              Reset Demo
+            <Button appearance="warning" isDisabled={busy} onClick={() => void handleRunFdaDrill()}>
+              Run FDA 483 Stress Drill (5 Vectors)
             </Button>
             <Button appearance="primary" isDisabled={busy} onClick={() => void handleVerifyChain()}>
               Verify SHA-256 Chain
             </Button>
-            <Button appearance="warning" isDisabled={busy} onClick={() => void handleSimulateTamper()}>
-              Run Tamper Detection Test
+            <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSimulateTamper()}>
+              Tamper Test
+            </Button>
+            <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSeedDemo(true)}>
+              Reset Demo
             </Button>
           </Inline>
         </Inline>
@@ -322,6 +416,47 @@ const CommandCenterApp = () => {
             rows={changeRows}
           />
         </Stack>
+
+        {drillReport && (
+          <Stack space="space.150">
+            <Inline space="space.100" alignBlock="center">
+              <Heading as="h2">FDA 483 Adversarial Inspection Drill Results</Heading>
+              <Lozenge appearance={drillReport.overallGrade === 'AUDIT-READY' ? 'success' : 'removed'} isBold>
+                {drillReport.overallGrade} ({drillReport.vectorsBlocked}/{drillReport.vectorsTested})
+              </Lozenge>
+            </Inline>
+            <DynamicTable
+              head={{
+                cells: [
+                  { key: 'id', content: 'Vector' },
+                  { key: 'name', content: 'Attack Scenario' },
+                  { key: 'std', content: 'Regulation' },
+                  { key: 'layer', content: 'Enforcement Layer' },
+                  { key: 'res', content: 'Result' },
+                  { key: 'ev', content: 'Deterministic Proof' },
+                ],
+              }}
+              rows={drillReport.vectors.map((v) => ({
+                key: v.id,
+                cells: [
+                  { key: 'id', content: <Lozenge appearance="new">{v.id}</Lozenge> },
+                  { key: 'name', content: <Text weight="semibold">{v.vectorName}</Text> },
+                  { key: 'std', content: <Text>{v.regulationRef}</Text> },
+                  { key: 'layer', content: <Text>{v.enforcementLayer}</Text> },
+                  {
+                    key: 'res',
+                    content: (
+                      <Lozenge appearance={v.caught ? 'success' : 'removed'} isBold>
+                        {v.caught ? 'BLOCKED' : 'BREACH'}
+                      </Lozenge>
+                    ),
+                  },
+                  { key: 'ev', content: <Text>{v.evidence}</Text> },
+                ],
+              }))}
+            />
+          </Stack>
+        )}
 
         <Stack space="space.150">
           <Heading as="h2">21 CFR Part 11 SHA-256 Electronic Signature Ledger</Heading>

@@ -2,14 +2,18 @@ import Resolver from '@forge/resolver';
 import {
   runCheckComplianceAction,
   runCreateSignoffPlanAction,
+  runFdaInspectionDrillAction as runFdaDrillRovoAction,
   runGetBlastRadiusAction,
   runVerifyAuditChainAction,
-} from './actions/rovoActions.ts';
-import { computeBlastRadius } from './core/blastRadius.ts';
-import { buildSignoffPlan, evaluateCompliance } from './core/compliance.ts';
-import { simulateTamperDetection, verifyLedgerChain } from './core/ledger.ts';
-import type { SignerRole } from './core/types.ts';
-import { buildAuditorEvidencePacket } from './services/evidenceExport.ts';
+} from './actions/rovoActions';
+import { computeBlastRadius } from './core/blastRadius';
+import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
+import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
+import { simulateTamperDetection, verifyLedgerChain } from './core/ledger';
+import type { SignerRole } from './core/types';
+import { evaluateWorkflowTransition } from './core/workflowValidator';
+import { buildAuditorEvidencePacket } from './services/evidenceExport';
+import { provisionLiveJiraDemoIssues } from './services/jiraProvisioner';
 import {
   acknowledgeStakeholder,
   ensureInitialized,
@@ -21,8 +25,8 @@ import {
   seedDemoScenario,
   verifyFmeaMitigation,
   verifyQaArtifact,
-} from './services/storage.ts';
-import { hydrateChangeFromAtlassian } from './services/teamworkGraph.ts';
+} from './services/storage';
+import { hydrateChangeFromAtlassian } from './services/teamworkGraph';
 
 const resolver = new Resolver();
 
@@ -113,6 +117,11 @@ resolver.define('getIssueCompliance', async (req) => {
   const chainVerification = verifyLedgerChain(ledger);
   const issueSignatures = ledger.filter((b) => b.issueKey === change.issueKey);
 
+  const trackedKeys = Object.keys(changes).sort((a, b) => a.localeCompare(b));
+  const availableKeys = trackedKeys.includes(change.issueKey)
+    ? trackedKeys
+    : [change.issueKey, ...trackedKeys];
+
   return {
     change,
     compliance,
@@ -120,7 +129,7 @@ resolver.define('getIssueCompliance', async (req) => {
     signoffPlan,
     chainVerification,
     issueSignatures,
-    availableDemoKeys: ['MED-401', 'MED-402', 'MED-403'],
+    availableDemoKeys: availableKeys.slice(0, 6),
     currentUserAccountId: extractContextUser(req).accountId,
   };
 });
@@ -208,6 +217,45 @@ resolver.define('simulateTamper', async (req) => {
   return simulateTamperDetection(ledger, targetIndex);
 });
 
+resolver.define('runFdaDrill', async () => {
+  const { changes, ledger } = await ensureInitialized();
+  return runFdaInspectionSimulator(changes, ledger);
+});
+
+resolver.define('testWorkflowLock', async (req) => {
+  const { changes, ledger } = await ensureInitialized();
+  const issueKey = extractContextIssueKey(req);
+  const transitionName =
+    typeof req.payload?.transitionName === 'string' && req.payload.transitionName.trim()
+      ? req.payload.transitionName.trim()
+      : 'Release to Production';
+  const toStatusName =
+    typeof req.payload?.toStatusName === 'string' && req.payload.toStatusName.trim()
+      ? req.payload.toStatusName.trim()
+      : 'Done';
+  return {
+    issueKey,
+    transitionName,
+    toStatusName,
+    ...evaluateWorkflowTransition({
+      issueKey,
+      transitionName,
+      toStatusName,
+      changes,
+      ledger,
+    }),
+  };
+});
+
+resolver.define('provisionLiveJira', async (req) => {
+  const projectKey =
+    typeof req.payload?.projectKey === 'string' && req.payload.projectKey.trim()
+      ? req.payload.projectKey.trim()
+      : undefined;
+  const ctxUser = extractContextUser(req);
+  return provisionLiveJiraDemoIssues(projectKey, ctxUser.accountId);
+});
+
 resolver.define('exportEvidencePacket', async (req) => {
   const { changes, ledger } = await ensureInitialized();
   const issueKey = extractContextIssueKey(req);
@@ -245,6 +293,29 @@ export const verifyAuditChainAction = async (payload: Record<string, unknown>) =
 
 export const createSignoffPlanAction = async (payload: Record<string, unknown>) =>
   runCreateSignoffPlanAction(payload);
+
+export const runFdaInspectionDrillAction = async (payload: Record<string, unknown>) =>
+  runFdaDrillRovoAction(payload);
+
+// Jira Workflow Validator (`jira:workflowValidator`): hard release lock on Done / Released transitions
+export const validateReleaseTransition = async (event: {
+  issue?: { key?: string; fields?: { labels?: string[] } };
+  transition?: { name?: string; to?: { name?: string } };
+}) => {
+  const issueKey = event?.issue?.key?.toUpperCase();
+  if (!issueKey) {
+    return { result: true };
+  }
+  const { changes, ledger } = await ensureInitialized();
+  return evaluateWorkflowTransition({
+    issueKey,
+    transitionName: event?.transition?.name,
+    toStatusName: event?.transition?.to?.name,
+    labels: event?.issue?.fields?.labels ?? [],
+    changes,
+    ledger,
+  });
+};
 
 // Jira Issue Updated Trigger: flags stale SOP drift immediately on issue modification
 export const onIssueUpdated = async (event: { issue?: { key?: string; fields?: { updated?: string; summary?: string } } }) => {

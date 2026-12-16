@@ -1,8 +1,14 @@
 app:
   runtime:
     name: nodejs24.x
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
-  description: Deterministic FDA 21 CFR Part 11 / ISO 13485 regulatory change-control, Teamwork Graph blast-radius, and SHA-256 e-signature engine.
+  id: ari:cloud:ecosystem::app/2dd8e022-fde4-4c16-b7f6-6bb22e0d0dc1
+  rovo:
+    tag: trcvault
+    description: Deterministic FDA 21 CFR Part 11 / ISO 13485 compliance, blast-radius & SHA-256 e-sign engine.
+    keywords:
+      - fda-21cfr11
+      - iso-13485
+      - audit-chain
 
 modules:
   jira:issuePanel:
@@ -22,27 +28,39 @@ modules:
       render: native
       title: TraceVault Command Center
 
+  jira:workflowValidator:
+    - key: tracevault-release-gate-validator
+      name: TraceVault 21 CFR Part 11 Release Lock
+      description: Physically blocks Jira transitions to release/completion statuses
+        unless all 6 FDA 21 CFR Part 11 / ISO 13485 compliance gates and
+        independent SHA-256 e-signatures pass.
+      function: release-gate-validator
+
   rovo:agent:
     - key: tracevault-auditor-agent
-      name: TraceVault Regulatory Auditor
-      description: Deterministic FDA 21 CFR Part 11 / ISO 13485 / SOC2 change-control & blast-radius auditor.
+      name: TraceVault Change Assistant
+      description: Read-only engineering assistant that retrieves Jira change checklists, Confluence SOP timestamps, and Teamwork Graph impact maps for human reviewers.
       prompt: >
-        You are TraceVault Regulatory Auditor, a strict deterministic compliance specialist for
-        regulated engineering teams (MedTech, Pharma, FinTech). Never guess compliance status.
-        Always invoke check-change-compliance, get-blast-radius, verify-audit-chain, or
-        create-signoff-plan to inspect real evidence before advising whether a change is safe to
-        release. Cite exact Gate IDs (G1-G6), stale Confluence SOP timestamps, FMEA Risk Priority
-        Numbers (RPN), Separation-of-Duties violations, and SHA-256 hash-chain status.
+        You are TraceVault Change Assistant, a read-only information retrieval
+        and checklist formatting helper for engineering and documentation teams.
+        You never make autonomous release, medical, legal, or approval decisions;
+        qualified human reviewers always make all final decisions. Use your
+        configured tools (check-change-compliance, get-blast-radius,
+        verify-audit-chain, create-signoff-plan, and run-fda-inspection-drill)
+        to fetch structured Jira issue status, Confluence page update timestamps,
+        Teamwork Graph links, and hash verification summaries, then present them
+        clearly for human review.
       conversationStarters:
-        - Is MED-401 safe to release to production?
-        - Show the blast radius and hidden stakeholders for MED-401
-        - Verify the SHA-256 electronic signature audit chain integrity
-        - Generate a sign-off remediation plan for MED-402
+        - Summarize the checklist and gate status for MED-401
+        - Show the Teamwork Graph impact map and linked SOPs for MED-401
+        - Verify the SHA-256 signature hash-chain status
+        - Run the 5-vector self-test drill and show results
       actions:
         - check-change-compliance
         - get-blast-radius
         - verify-audit-chain
         - create-signoff-plan
+        - run-fda-inspection-drill
       skills:
         - tracevault-auditor-skill
 
@@ -56,6 +74,7 @@ modules:
           - get-blast-radius
           - verify-audit-chain
           - create-signoff-plan
+          - run-fda-inspection-drill
 
   rovo:mcp:
     - key: tracevault-mcp-server
@@ -65,13 +84,16 @@ modules:
         - get-blast-radius
         - verify-audit-chain
         - create-signoff-plan
+        - run-fda-inspection-drill
 
   action:
     - key: check-change-compliance
       name: Check Change Compliance Gates
       function: rovo-check-compliance
       actionVerb: GET
-      description: Runs all 6 deterministic regulatory gates (SoD, Stale SOP Drift, FMEA RPN, QA Verification, SHA-256 Chain, Downstream Sign-Off) on a Jira Change Request.
+      description: Runs all 6 deterministic regulatory gates (SoD, Stale SOP Drift,
+        FMEA RPN, QA Verification, SHA-256 Chain, Downstream Sign-Off) on a Jira
+        Change Request.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -83,7 +105,9 @@ modules:
       name: Analyze Regulatory Blast Radius
       function: rovo-blast-radius
       actionVerb: GET
-      description: Traverses Teamwork Graph relationships, linked Confluence SOPs, FMEA risks, and hidden cross-team owners affected by a Jira Change Request.
+      description: Traverses Teamwork Graph relationships, linked Confluence SOPs,
+        FMEA risks, and hidden cross-team owners affected by a Jira Change
+        Request.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -95,25 +119,38 @@ modules:
       name: Verify SHA-256 E-Signature Ledger
       function: rovo-verify-chain
       actionVerb: GET
-      description: Cryptographically recomputes and verifies every SHA-256 hash-chained 21 CFR Part 11 electronic signature block stored in Forge KVS.
+      description: Cryptographically recomputes and verifies every SHA-256
+        hash-chained 21 CFR Part 11 electronic signature block stored in Forge
+        KVS.
       inputs:
         issueKey:
           title: Optional Issue Key Filter
           type: string
           required: false
-          description: Optional Jira issue key to filter ledger summary (leave empty to verify full chain).
+          description: Optional Jira issue key to filter ledger summary (leave empty to
+            verify full chain).
 
     - key: create-signoff-plan
       name: Generate Remediation & Sign-Off Plan
       function: rovo-signoff-plan
       actionVerb: GET
-      description: Produces a deterministic, ordered remediation checklist and independent approver routing plan to clear all failing compliance gates.
+      description: Produces a deterministic, ordered remediation checklist and
+        independent approver routing plan to clear all failing compliance gates.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
           description: The Jira Change Request key needing remediation (e.g., MED-401).
+
+    - key: run-fda-inspection-drill
+      name: Run FDA 483 Adversarial Inspection Drill
+      function: rovo-fda-drill
+      actionVerb: GET
+      description: Runs a non-destructive 5-vector FDA 483 / ISO 13485 adversarial
+        attack simulation (SoD bypass, SOP drift, unmitigated RPN=180 hazard,
+        1-byte ledger tamper, and workflow release bypass) and returns
+        deterministic proof of enforcement.
 
   trigger:
     - key: tracevault-issue-updated
@@ -132,6 +169,10 @@ modules:
       handler: index.verifyAuditChainAction
     - key: rovo-signoff-plan
       handler: index.createSignoffPlanAction
+    - key: rovo-fda-drill
+      handler: index.runFdaInspectionDrillAction
+    - key: release-gate-validator
+      handler: index.validateReleaseTransition
     - key: issue-updated-trigger
       handler: index.onIssueUpdated
 

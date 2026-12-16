@@ -1,9 +1,10 @@
-import { computeBlastRadius } from '../core/blastRadius.ts';
-import { buildSignoffPlan, evaluateCompliance } from '../core/compliance.ts';
-import { verifyLedgerChain } from '../core/ledger.ts';
-import type { ChangeRecord, ESignatureBlock } from '../core/types.ts';
-import { ensureInitialized, saveChange } from '../services/storage.ts';
-import { hydrateChangeFromAtlassian } from '../services/teamworkGraph.ts';
+import { computeBlastRadius } from '../core/blastRadius';
+import { buildSignoffPlan, evaluateCompliance } from '../core/compliance';
+import { runFdaInspectionSimulator } from '../core/fdaAuditSimulator';
+import { verifyLedgerChain } from '../core/ledger';
+import type { ChangeRecord, ESignatureBlock } from '../core/types';
+import { ensureInitialized, saveChange } from '../services/storage';
+import { hydrateChangeFromAtlassian } from '../services/teamworkGraph';
 
 export interface RovoActionDeps {
   loadState: () => Promise<{ changes: Record<string, ChangeRecord>; ledger: ESignatureBlock[] }>;
@@ -173,4 +174,12 @@ export async function runCreateSignoffPlanAction(
     steps: plan.steps,
     eligibleNextSigners: plan.eligibleNextSigners,
   };
+}
+
+export async function runFdaInspectionDrillAction(
+  _payload: Record<string, unknown> = {},
+  deps: RovoActionDeps = defaultDeps
+) {
+  const { changes, ledger } = await deps.loadState();
+  return runFdaInspectionSimulator(changes, ledger);
 }

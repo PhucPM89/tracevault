@@ -1,5 +1,5 @@
-import { appendSignatureBlock } from './ledger.ts';
-import type { ChangeRecord, ESignatureBlock } from './types.ts';
+import { appendSignatureBlock } from './ledger';
+import type { ChangeRecord, ESignatureBlock } from './types';
 
 export interface DemoDataset {
   changes: Record<string, ChangeRecord>;

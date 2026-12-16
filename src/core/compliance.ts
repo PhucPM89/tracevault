@@ -1,4 +1,4 @@
-import { verifyLedgerChain } from './ledger.ts';
+import { verifyLedgerChain } from './ledger';
 import type {
   ChangeRecord,
   ComplianceReport,
@@ -9,7 +9,7 @@ import type {
   SignerRole,
   SignoffActionItem,
   SignoffPlan,
-} from './types.ts';
+} from './types';
 
 export const FMEA_RPN_THRESHOLD = 100;
 

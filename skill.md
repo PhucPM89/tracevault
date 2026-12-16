@@ -37,6 +37,9 @@ Activate automatically whenever a developer, QA engineer, or release manager ask
 4. **`create-signoff-plan`** (`GET`, input: `issueKey`)
    - Returns a prioritized, deterministic remediation checklist identifying exact stale SOPs, unmitigated high-RPN risks, and eligible independent signers.
 
+5. **`run-fda-inspection-drill`** (`GET`, no required input)
+   - Runs a non-destructive 5-vector FDA 483 / ISO 13485 adversarial attack simulation (author self-approval bypass, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 ledger tamper, and unauthorized Jira workflow release bypass) and returns deterministic proof of enforcement.
+
 ## Recommended Pre-Merge Agent Workflow
 1. Call `check-change-compliance({ issueKey })`.
 2. If `releaseDecision === "BLOCKED"`, call `get-blast-radius({ issueKey })` and `create-signoff-plan({ issueKey })`.

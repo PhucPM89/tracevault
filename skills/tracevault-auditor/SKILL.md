@@ -14,3 +14,4 @@ Use this skill whenever auditing a regulated Jira Change Request or determining 
 3. Call `get-blast-radius` to identify multi-hop downstream owners, stale Confluence SOPs, and high-RPN hazards.
 4. Call `verify-audit-chain` to cryptographically confirm the SHA-256 hash-chained electronic signature ledger is intact from genesis.
 5. If any gate fails (`verdict !== "CLEARED"`), call `create-signoff-plan` and return the prioritized, role-assigned remediation plan with exact Gate IDs (`G1`–`G6`) and eligible independent approvers.
+6. When asked to stress-test regulatory controls or simulate an FDA 483 inspection, invoke `run-fda-inspection-drill` to execute all 5 deterministic adversarial vectors (SoD bypass, SOP drift, RPN=180 hazard, 1-byte SHA-256 tamper, and workflow release bypass) non-destructively.

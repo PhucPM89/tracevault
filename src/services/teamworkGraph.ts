@@ -4,7 +4,7 @@ import type {
   ChangeRecord,
   LinkedSop,
   StakeholderNode,
-} from '../core/types.ts';
+} from '../core/types';
 
 const TEAMWORK_GRAPH_ISSUE_NEIGHBORS_QUERY = `
   query TraceVaultIssueBlastRadius($issueAri: ID!) {

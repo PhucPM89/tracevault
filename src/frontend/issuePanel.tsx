@@ -177,6 +177,34 @@ const IssuePanelApp = () => {
     );
   };
 
+  const handleTestWorkflowLock = async () => {
+    if (!data) return;
+    setBusyAction('workflow-lock');
+    try {
+      const res = await invoke<{
+        issueKey: string;
+        transitionName: string;
+        result: boolean;
+        errorMessage?: string;
+      }>('testWorkflowLock', {
+        issueKey: data.change.issueKey,
+        transitionName: 'Release to Production',
+        toStatusName: 'Done',
+      });
+      setBanner({
+        appearance: res.result ? 'success' : 'error',
+        title: res.result
+          ? `Jira Workflow Validator ALLOWED Release (${res.issueKey})`
+          : `Jira Workflow Validator HARD-BLOCKED Release (${res.issueKey})`,
+        body: res.result
+          ? 'All 6 FDA 21 CFR Part 11 gates & SHA-256 signatures passed. Transition to Done / Released is unlocked.'
+          : res.errorMessage ?? 'Release transition blocked by TraceVault Release Lock.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleExportPacket = async () => {
     if (!data) return;
     setBusyAction('export');
@@ -391,6 +419,13 @@ const IssuePanelApp = () => {
             <Text>
               Graph Source: <Lozenge appearance="default">{blastRadius.graphSource}</Lozenge>
             </Text>
+            <Button
+              appearance={compliance.verdict === 'CLEARED' ? 'primary' : 'warning'}
+              isDisabled={busyAction !== null}
+              onClick={() => void handleTestWorkflowLock()}
+            >
+              Test Release Lock (Workflow Validator)
+            </Button>
           </Inline>
         </Stack>
       </Box>

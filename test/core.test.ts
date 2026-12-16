@@ -3,26 +3,29 @@ import test from 'node:test';
 import {
   runCheckComplianceAction,
   runCreateSignoffPlanAction,
+  runFdaInspectionDrillAction,
   runGetBlastRadiusAction,
   runVerifyAuditChainAction,
-} from '../src/actions/rovoActions.ts';
-import { computeBlastRadius } from '../src/core/blastRadius.ts';
+} from '../src/actions/rovoActions';
+import { computeBlastRadius } from '../src/core/blastRadius';
 import {
   buildSignoffPlan,
   computeRpn,
   evaluateCompliance,
   FMEA_RPN_THRESHOLD,
-} from '../src/core/compliance.ts';
-import { buildMedTechDemoDataset } from '../src/core/demoSeed.ts';
+} from '../src/core/compliance';
+import { buildMedTechDemoDataset } from '../src/core/demoSeed';
+import { runFdaInspectionSimulator } from '../src/core/fdaAuditSimulator';
 import {
   appendSignatureBlock,
   canonicalSerialize,
   GENESIS_HASH,
   simulateTamperDetection,
   verifyLedgerChain,
-} from '../src/core/ledger.ts';
-import type { ChangeRecord } from '../src/core/types.ts';
-import { buildAuditorEvidencePacket } from '../src/services/evidenceExport.ts';
+} from '../src/core/ledger';
+import type { ChangeRecord } from '../src/core/types';
+import { evaluateWorkflowTransition } from '../src/core/workflowValidator';
+import { buildAuditorEvidencePacket } from '../src/services/evidenceExport';
 
 test('canonicalSerialize produces identical output regardless of key order', () => {
   const a = { z: 1, a: { d: 4, c: 3 }, m: [2, { y: 'y', x: 'x' }] };
@@ -237,4 +240,84 @@ test('All 4 Rovo Agent & Atlassian MCP action handlers execute cleanly', async (
   const plan = await runCreateSignoffPlanAction({ issueKey: 'MED-401' }, deps);
   assert.equal(plan.readyToRelease, false);
   assert.ok(plan.remainingSteps >= 5);
+
+  const drill = await runFdaInspectionDrillAction({}, deps);
+  assert.equal(drill.overallGrade, 'AUDIT-READY');
+  assert.equal(drill.vectorsBlocked, 5);
+  assert.equal(drill.vectorsTested, 5);
+});
+
+test('Jira Workflow Validator hard-blocks unapproved releases, allows intermediate transitions, and unlocks CLEARED changes', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+
+  // Blocked Class III release -> MUST reject transition to Done / Release
+  const blockedRelease = evaluateWorkflowTransition({
+    issueKey: 'MED-401',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    changes,
+    ledger,
+  });
+  assert.equal(blockedRelease.result, false);
+  assert.match(blockedRelease.errorMessage ?? '', /BLOCKED MED-401/);
+  assert.match(blockedRelease.errorMessage ?? '', /G1/);
+
+  // Intermediate engineering transition (In Progress) -> MUST NOT block developer work
+  const intermediate = evaluateWorkflowTransition({
+    issueKey: 'MED-401',
+    transitionName: 'Move to QA Testing',
+    toStatusName: 'In Progress',
+    changes,
+    ledger,
+  });
+  assert.equal(intermediate.result, true);
+
+  // Fully Cleared Class III ticket -> MUST allow release transition
+  const clearedRelease = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    changes,
+    ledger,
+  });
+  assert.equal(clearedRelease.result, true);
+
+  // Unrelated non-regulated ticket -> MUST allow
+  const unrelated = evaluateWorkflowTransition({
+    issueKey: 'OPS-99',
+    transitionName: 'Done',
+    toStatusName: 'Done',
+    labels: ['housekeeping'],
+    changes,
+    ledger,
+  });
+  assert.equal(unrelated.result, true);
+
+  // Untracked ticket carrying regulated label -> MUST fail closed!
+  const untrackedRegulated = evaluateWorkflowTransition({
+    issueKey: 'MED-999',
+    transitionName: 'Release',
+    toStatusName: 'Done',
+    labels: ['fda-21cfr11', 'class-iii'],
+    changes,
+    ledger,
+  });
+  assert.equal(untrackedRegulated.result, false);
+  assert.match(untrackedRegulated.errorMessage ?? '', /regulated label/i);
+});
+
+test('FDA 483 Adversarial Inspection Simulator catches 5/5 bypass vectors non-destructively', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const snapshotBefore = JSON.stringify({ changes, ledger });
+
+  const report = runFdaInspectionSimulator(changes, ledger);
+  assert.equal(report.overallGrade, 'AUDIT-READY');
+  assert.equal(report.vectorsTested, 5);
+  assert.equal(report.vectorsBlocked, 5);
+  for (const v of report.vectors) {
+    assert.equal(v.caught, true, `Expected vector ${v.id} (${v.vectorName}) to be caught`);
+  }
+
+  // Verify strictly non-destructive (zero mutation to persisted inputs)
+  assert.equal(JSON.stringify({ changes, ledger }), snapshotBefore);
 });
