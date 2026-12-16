@@ -85,8 +85,37 @@ export async function seedDemoScenario(
     ...existing,
     ...demo.changes,
   };
+
+  let nextLedger: ESignatureBlock[];
+  if (resetAll) {
+    nextLedger = demo.ledger;
+  } else {
+    // Preserve live non-demo signatures when switching industry packs so live Jira tickets stay intact
+    const existingLedger = await getLedger();
+    const liveSigs = existingLedger.filter((b) => existing[b.issueKey] && !existing[b.issueKey].isDemoRecord);
+    let rebuilt: ESignatureBlock[] = [...demo.ledger];
+    for (const sig of liveSigs) {
+      const liveRec = merged[sig.issueKey];
+      if (!liveRec) continue;
+      const res = appendSignatureBlock(rebuilt, {
+        change: liveRec,
+        signerId: sig.signerId,
+        signerName: sig.signerName,
+        signerRole: sig.signerRole,
+        meaning: sig.meaning,
+        decision: sig.decision,
+        rationale: sig.rationale,
+        signedAt: sig.signedAt,
+      });
+      if (res.ok) {
+        rebuilt = res.ledger;
+      }
+    }
+    nextLedger = rebuilt;
+  }
+
   await kvs.set(CHANGES_INDEX_KEY, merged);
-  await kvs.set(LEDGER_KEY, demo.ledger);
+  await kvs.set(LEDGER_KEY, nextLedger);
   await touchMeta({
     demoSeeded: true,
     activeIndustryPack: industryPack,
@@ -94,7 +123,7 @@ export async function seedDemoScenario(
   });
   return {
     changesCount: Object.keys(merged).length,
-    ledgerBlocks: demo.ledger.length,
+    ledgerBlocks: nextLedger.length,
     industryPack,
   };
 }

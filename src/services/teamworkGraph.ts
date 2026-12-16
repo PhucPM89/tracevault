@@ -345,8 +345,12 @@ export async function hydrateChangeFromAtlassian(
     component:
       fields?.components?.[0]?.name ?? existingRecord?.component ?? 'regulated-core',
     jiraStatus: fields?.status?.name ?? existingRecord?.jiraStatus ?? 'In Review',
-    lastModifiedAt:
-      fields?.updated ?? existingRecord?.lastModifiedAt ?? new Date().toISOString(),
+    lastModifiedAt: (() => {
+      const raw = fields?.updated ?? existingRecord?.lastModifiedAt;
+      if (!raw) return new Date().toISOString();
+      const parsed = Date.parse(raw);
+      return Number.isNaN(parsed) ? raw : new Date(parsed).toISOString();
+    })(),
     sops: mergedSops,
     fmeaRisks: existingRecord?.fmeaRisks ?? [
       {

@@ -109,7 +109,15 @@ resolver.define('getIssueCompliance', async (req) => {
   const cloudId = typeof req.context?.cloudId === 'string' ? req.context.cloudId : undefined;
 
   const hydrated = await hydrateChangeFromAtlassian(issueKey, existing, cloudId);
-  if (!existing) {
+  if (
+    !existing ||
+    (hydrated.liveJiraFound &&
+      (hydrated.change.summary !== existing.summary ||
+        hydrated.change.lastModifiedAt !== existing.lastModifiedAt ||
+        hydrated.change.jiraStatus !== existing.jiraStatus ||
+        hydrated.change.sops.length !== existing.sops.length ||
+        hydrated.change.stakeholders.length !== existing.stakeholders.length))
+  ) {
     await saveChange(hydrated.change);
   }
 

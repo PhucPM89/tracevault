@@ -167,19 +167,37 @@ export async function provisionLiveJiraDemoIssues(
 
       const createdJson = (await createRes.json()) as { key: string };
       const liveKey = createdJson.key.toUpperCase();
-      const nowIso = new Date().toISOString();
+      const createdSummary = `[TraceVault ${tpl.riskClass}] ${tpl.summary}`;
+      let liveUpdatedIso = new Date().toISOString();
+      try {
+        const readRes = await api
+          .asUser()
+          .requestJira(route`/rest/api/3/issue/${liveKey}?fields=updated,status`);
+        if (readRes.ok) {
+          const readJson = (await readRes.json()) as { fields?: { updated?: string } };
+          if (readJson.fields?.updated) {
+            const p = Date.parse(readJson.fields.updated);
+            if (!Number.isNaN(p)) liveUpdatedIso = new Date(p).toISOString();
+          }
+        }
+      } catch {
+        // Fallback to current UTC ISO
+      }
 
+      const freshReviewIso = new Date(Date.parse(liveUpdatedIso) + 5_000).toISOString();
       const liveRecord: ChangeRecord = {
         ...tpl,
         issueKey: liveKey,
+        summary: createdSummary,
         authorId:
           item.initialVerdict === 'BLOCKED' && currentUserAccountId
             ? currentUserAccountId
             : tpl.authorId,
-        lastModifiedAt:
-          item.initialVerdict === 'CLEARED'
-            ? tpl.lastModifiedAt
-            : nowIso,
+        lastModifiedAt: liveUpdatedIso,
+        sops:
+          item.initialVerdict === 'BLOCKED'
+            ? tpl.sops
+            : tpl.sops.map((s) => ({ ...s, lastReviewedAt: freshReviewIso })),
         isDemoRecord: false,
       };
       await saveChange(liveRecord);
