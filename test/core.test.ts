@@ -348,6 +348,15 @@ test('21 CFR Part 11.70 snapshot binding invalidates prior signatures on 1-word 
     ledger,
   });
   assert.equal(locked.result, false);
+
+  const revokedPacket = buildAuditorEvidencePacket({
+    change: med403,
+    compliance: after,
+    blastRadius: computeBlastRadius(med403, 'seeded-demo'),
+    chainVerification: verifyLedgerChain(ledger),
+    ledger,
+  });
+  assert.match(revokedPacket.markdown, /REVOKED \(Snapshot Drift\)/);
 });
 
 test('All 3 Specialized Industry Regulation Packs (MedTech, Aerospace, FinTech) initialize cleanly with intact chains', () => {

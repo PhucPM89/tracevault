@@ -41,6 +41,8 @@ export function buildAuditorEvidencePacket(params: {
     `- **Risk Classification:** ${change.riskClass} (${change.regulationPack.join(', ')})`,
     `- **Author:** ${change.authorName} (${change.authorId})`,
     `- **Release Verdict:** **${compliance.verdict}** (${compliance.passedCount}/${compliance.gates.length} gates passed, ${compliance.complianceScore}%)`,
+    `- **Current Revision Snapshot Hash:** \`${compliance.currentSnapshotHash}\``,
+    `- **Stale / Revoked Prior Signatures:** ${compliance.staleSignatureCount}`,
     `- **Blast Radius:** ${blastRadius.tier} (${blastRadius.blastScore}/100) via \`${blastRadius.graphSource}\``,
     `- **SHA-256 Ledger Integrity:** ${chainVerification.intact ? 'INTACT' : 'BREACH DETECTED'} (${chainVerification.verifiedBlocks}/${chainVerification.totalBlocks} blocks verified; head \`${chainVerification.headHash.slice(0, 16)}...\`)`,
     '',
@@ -79,11 +81,15 @@ export function buildAuditorEvidencePacket(params: {
   if (issueBlocks.length === 0) {
     lines.push('_No electronic signatures recorded yet for this Change Request._');
   } else {
-    lines.push('| Block # | Signer | Role | Meaning | Signed At (UTC) | SHA-256 Block Hash |');
-    lines.push('|---|---|---|---|---|---|');
+    lines.push('| Block # | Signer | Role | Meaning | Signed At (UTC) | Snapshot Binding | SHA-256 Block Hash |');
+    lines.push('|---|---|---|---|---|---|---|');
     for (const b of issueBlocks) {
+      const binding =
+        b.changeSnapshotHash === compliance.currentSnapshotHash
+          ? '**VALID (Bound)**'
+          : '**REVOKED (Snapshot Drift)**';
       lines.push(
-        `| #${b.index} | ${b.signerName} | ${b.signerRole} | ${b.meaning} | ${b.signedAt} | \`${b.blockHash.slice(0, 16)}...\` |`
+        `| #${b.index} | ${b.signerName} | ${b.signerRole} | ${b.meaning} | ${b.signedAt} | ${binding} | \`${b.blockHash.slice(0, 16)}...\` |`
       );
     }
   }
