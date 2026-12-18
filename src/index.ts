@@ -7,6 +7,7 @@ import {
   runGetBlastRadiusAction,
   runVerifyAuditChainAction,
 } from './actions/rovoActions';
+import { validateAndBuildFmeaRisk, validateAndBuildLinkedSop } from './core/authoring';
 import { computeBlastRadius } from './core/blastRadius';
 import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
@@ -24,6 +25,8 @@ import { buildAuditorEvidencePacket } from './services/evidenceExport';
 import { provisionLiveJiraDemoIssues } from './services/jiraProvisioner';
 import {
   acknowledgeStakeholder,
+  addFmeaRiskToChange,
+  addLinkedSopToChange,
   ensureInitialized,
   getChange,
   getLedger,
@@ -87,6 +90,7 @@ resolver.define('getDashboard', async () => {
         blastTier: blast.tier,
         staleSops: blast.staleSops,
         blockerCount: compliance.blockers.length,
+        currentSnapshotHash: compliance.currentSnapshotHash,
         isDemoRecord: Boolean(change.isDemoRecord),
       };
     });
@@ -386,6 +390,94 @@ resolver.define('exportEvidencePacket', async (req) => {
     ledger,
   });
   return { ok: true, packet };
+});
+
+resolver.define('addFmeaHazard', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.` };
+  }
+  const built = validateAndBuildFmeaRisk(existing.fmeaRisks, {
+    hazard: String(req.payload?.hazard ?? ''),
+    severity: Number(req.payload?.severity),
+    occurrence: Number(req.payload?.occurrence),
+    detection: Number(req.payload?.detection),
+    mitigationControl:
+      typeof req.payload?.mitigationControl === 'string' ? req.payload.mitigationControl : '',
+  });
+  if (!built.ok) {
+    return { ok: false, error: built.error };
+  }
+  await addFmeaRiskToChange(issueKey, built.risk);
+  return { ok: true, issueKey, risk: built.risk, rpn: built.rpn };
+});
+
+resolver.define('linkConfluenceSop', async (req) => {
+  const issueKey = extractContextIssueKey(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.` };
+  }
+  const built = validateAndBuildLinkedSop(
+    existing.sops,
+    {
+      title: String(req.payload?.title ?? ''),
+      url: typeof req.payload?.url === 'string' ? req.payload.url : '',
+      spaceKey: typeof req.payload?.spaceKey === 'string' ? req.payload.spaceKey : 'QMS',
+    },
+    existing.lastModifiedAt
+  );
+  if (!built.ok) {
+    return { ok: false, error: built.error };
+  }
+  await addLinkedSopToChange(issueKey, built.sop);
+  return { ok: true, issueKey, sop: built.sop };
+});
+
+resolver.define('runMcpToolPreview', async (req) => {
+  const toolName = String(req.payload?.toolName ?? 'check-change-compliance');
+  const issueKey = extractContextIssueKey(req);
+  const cloudId = typeof req.context?.cloudId === 'string' ? req.context.cloudId : undefined;
+  const payload = { issueKey, context: { cloudId } };
+  const t0 = Date.now();
+
+  let output: unknown;
+  switch (toolName) {
+    case 'check-change-compliance':
+      output = await runCheckComplianceAction(payload);
+      break;
+    case 'get-blast-radius':
+      output = await runGetBlastRadiusAction(payload);
+      break;
+    case 'verify-audit-chain':
+      output = await runVerifyAuditChainAction({
+        issueKey: req.payload?.filterByIssue ? issueKey : undefined,
+      });
+      break;
+    case 'create-signoff-plan':
+      output = await runCreateSignoffPlanAction(payload);
+      break;
+    case 'run-fda-inspection-drill':
+      output = await runFdaDrillRovoAction({});
+      break;
+    default:
+      return {
+        ok: false,
+        error: `Unknown MCP tool "${toolName}". Valid tools: check-change-compliance, get-blast-radius, verify-audit-chain, create-signoff-plan, run-fda-inspection-drill.`,
+      };
+  }
+
+  return {
+    ok: true,
+    toolName,
+    mcpServer: 'tracevault-mcp-server',
+    appTag: 'trcvault',
+    actionVerb: 'GET',
+    issueKey,
+    latencyMs: Math.max(1, Date.now() - t0),
+    output,
+  };
 });
 
 export const handler = resolver.getDefinitions();

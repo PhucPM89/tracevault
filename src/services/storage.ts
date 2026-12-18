@@ -1,9 +1,12 @@
 import { kvs } from '@forge/kvs';
+import { applyNewFmeaRisk, applyNewLinkedSop } from '../core/authoring';
 import { buildIndustryDataset, type IndustryPackId } from '../core/industryPacks';
 import { appendSignatureBlock } from '../core/ledger';
 import type {
   ChangeRecord,
   ESignatureBlock,
+  FmeaRisk,
+  LinkedSop,
   SignerRole,
 } from '../core/types';
 
@@ -264,4 +267,16 @@ export async function acknowledgeStakeholder(issueKey: string, accountId: string
     ),
   };
   return saveChange(updated);
+}
+
+export async function addFmeaRiskToChange(issueKey: string, risk: FmeaRisk) {
+  const change = await getChange(issueKey);
+  if (!change) return null;
+  return saveChange(applyNewFmeaRisk(change, risk));
+}
+
+export async function addLinkedSopToChange(issueKey: string, sop: LinkedSop) {
+  const change = await getChange(issueKey);
+  if (!change) return null;
+  return saveChange(applyNewLinkedSop(change, sop));
 }

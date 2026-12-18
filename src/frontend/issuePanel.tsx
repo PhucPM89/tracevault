@@ -93,6 +93,12 @@ const IssuePanelApp = () => {
     'Verified all regulatory evidence, SOP revision alignment, and FMEA residual risk.'
   );
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
+  const [newSopTitle, setNewSopTitle] = useState<string>('');
+  const [newSopUrl, setNewSopUrl] = useState<string>('');
+  const [newHazard, setNewHazard] = useState<string>('');
+  const [newSeverity, setNewSeverity] = useState<string>('8');
+  const [newOccurrence, setNewOccurrence] = useState<string>('5');
+  const [newDetection, setNewDetection] = useState<string>('4');
 
   const loadCompliance = useCallback(async (overrideKey?: string) => {
     setLoading(true);
@@ -121,7 +127,7 @@ const IssuePanelApp = () => {
     resolverName: string,
     payload: Record<string, unknown>,
     successMsg: string
-  ) => {
+  ): Promise<boolean> => {
     setBusyAction(actionKey);
     setBanner(null);
     try {
@@ -135,6 +141,7 @@ const IssuePanelApp = () => {
           title: 'Regulatory Guard Triggered',
           body: res.error ?? 'Action rejected by deterministic policy engine.',
         });
+        return false;
       } else {
         setBanner({
           appearance: 'success',
@@ -142,6 +149,7 @@ const IssuePanelApp = () => {
           body: successMsg,
         });
         await loadCompliance(data?.change.issueKey);
+        return true;
       }
     } catch (err) {
       setBanner({
@@ -149,6 +157,7 @@ const IssuePanelApp = () => {
         title: 'Action Error',
         body: err instanceof Error ? err.message : String(err),
       });
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -206,6 +215,36 @@ const IssuePanelApp = () => {
       });
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleAddSop = async () => {
+    if (!data) return;
+    const ok = await runAction(
+      'add-sop',
+      'linkConfluenceSop',
+      { title: newSopTitle, url: newSopUrl },
+      `Linked Confluence SOP "${newSopTitle.trim()}" — Gate G2 Stale-SOP Drift & 21 CFR 11.70 snapshot updated.`
+    );
+    if (ok) {
+      setNewSopTitle('');
+      setNewSopUrl('');
+    }
+  };
+
+  const handleAddHazard = async () => {
+    if (!data) return;
+    const s = Number(newSeverity);
+    const o = Number(newOccurrence);
+    const d = Number(newDetection);
+    const ok = await runAction(
+      'add-hazard',
+      'addFmeaHazard',
+      { hazard: newHazard, severity: s, occurrence: o, detection: d },
+      `Logged ISO 14971 FMEA Hazard (RPN ${s * o * d}) — Gate G3 & 21 CFR 11.70 snapshot recalculated.`
+    );
+    if (ok) {
+      setNewHazard('');
     }
   };
 
@@ -508,6 +547,36 @@ const IssuePanelApp = () => {
                 }}
                 rows={sopRows}
               />
+              <Box xcss={cardStyle}>
+                <Stack space="space.100">
+                  <Text weight="semibold">+ Link Confluence SOP (Activates Live G2 Drift & 21 CFR 11.70 Re-Hash)</Text>
+                  <Inline space="space.100" shouldWrap>
+                    <Box>
+                      <Textfield
+                        name="newSopTitle"
+                        value={newSopTitle}
+                        onChange={(e) => setNewSopTitle(e.target.value)}
+                        placeholder="SOP Title (e.g., SOP-209 Sterilization Check)"
+                      />
+                    </Box>
+                    <Box>
+                      <Textfield
+                        name="newSopUrl"
+                        value={newSopUrl}
+                        onChange={(e) => setNewSopUrl(e.target.value)}
+                        placeholder="Confluence URL (optional https://...)"
+                      />
+                    </Box>
+                    <Button
+                      appearance="primary"
+                      isDisabled={busyAction !== null || newSopTitle.trim().length < 3}
+                      onClick={() => void handleAddSop()}
+                    >
+                      Link SOP
+                    </Button>
+                  </Inline>
+                </Stack>
+              </Box>
 
               <Heading as="h4">ISO 14971 FMEA Hazard Matrix (G3 RPN ≥ 100 Gate)</Heading>
               <DynamicTable
@@ -521,6 +590,52 @@ const IssuePanelApp = () => {
                 }}
                 rows={fmeaRows}
               />
+              <Box xcss={cardStyle}>
+                <Stack space="space.100">
+                  <Text weight="semibold">+ Log New ISO 14971 FMEA Hazard (Live RPN = S×O×D ≥ 100 Blocks Release)</Text>
+                  <Inline space="space.100" shouldWrap>
+                    <Box>
+                      <Textfield
+                        name="newHazard"
+                        value={newHazard}
+                        onChange={(e) => setNewHazard(e.target.value)}
+                        placeholder="Hazard description (e.g., Telemetry timeout under load)"
+                      />
+                    </Box>
+                    <Box>
+                      <Textfield
+                        name="newSeverity"
+                        value={newSeverity}
+                        onChange={(e) => setNewSeverity(e.target.value)}
+                        placeholder="S (1-10)"
+                      />
+                    </Box>
+                    <Box>
+                      <Textfield
+                        name="newOccurrence"
+                        value={newOccurrence}
+                        onChange={(e) => setNewOccurrence(e.target.value)}
+                        placeholder="O (1-10)"
+                      />
+                    </Box>
+                    <Box>
+                      <Textfield
+                        name="newDetection"
+                        value={newDetection}
+                        onChange={(e) => setNewDetection(e.target.value)}
+                        placeholder="D (1-10)"
+                      />
+                    </Box>
+                    <Button
+                      appearance="warning"
+                      isDisabled={busyAction !== null || newHazard.trim().length < 4}
+                      onClick={() => void handleAddHazard()}
+                    >
+                      Add FMEA Hazard
+                    </Button>
+                  </Inline>
+                </Stack>
+              </Box>
 
               <Heading as="h4">QA Verification Artifacts (G4)</Heading>
               <Stack space="space.100">

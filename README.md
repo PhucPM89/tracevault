@@ -60,19 +60,19 @@ TraceVault auto-seeds a realistic **MedTech FDA 21 CFR Part 11** dataset on firs
 - **`MED-402` (Class II — BLE Telemetry AES-256-GCM Upgrade):** Starts **`IN_REVIEW`** (4/6 gates passed; ready for 1 independent Regulatory e-signature).
 - **`MED-403` (Class III — Battery ADC Calibration v2.1):** Starts **`CLEARED`** (6/6 gates passed with 2 independent SHA-256 hash-chained signatures).
 
-### Live Tests to Try
-1. **Command Center (`Jira → Apps → TraceVault Command Center`):**
-   - Click **Provision Live Jira Tickets** → creates **3 real Jira issues** in your project (`BLOCKED`, `IN_REVIEW`, `CLEARED`), immediately wiring live `avi:jira:updated:issue` Stale-SOP Drift detection!
-   - Click **Run FDA 483 Stress Drill (6 Vectors)** → executes 6 non-destructive adversarial regulatory attacks live in memory (SoD self-approval, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 tamper, unauthorized Jira workflow release bypass, and 21 CFR 11.70 post-sign snapshot mutation) and proves **6/6 BLOCKED**.
-   - Click **Test Lock** on any row → runs the real `jira:workflowValidator` release gate check live (`BLOCKED` on `MED-401`, `ALLOWED` on `MED-403`).
-   - Click **Verify SHA-256 Chain** / **Tamper Test** / **Audit Packet** to inspect cryptographic integrity and compile an inspection-ready 21 CFR Part 11 Markdown evidence dossier.
+### Live Tests to Try (`v3.0` — Forge Production `2.10.0`, `Runs on Atlassian`, `26/26` Tests PASS)
+1. **4-Tab Executive Command Center (`Jira → Apps → TraceVault Command Center`):**
+   - **Tab 1 (`Release Readiness Matrix`):** Switch across **MedTech (FDA)**, **Aerospace (DO-178C)**, and **FinTech (SOX/PCI)** regulation packs or click **Provision Live Jira Tickets** → creates **3 real Jira issues** wired to live `avi:jira:updated:issue` Stale-SOP & 21 CFR 11.70 Snapshot Drift detection; inspect per-ticket `ProgressBar`, click **Test Lock** or **Audit Packet**.
+   - **Tab 2 (`FDA 483 Stress Lab`):** Click **Execute 6-Vector Drill Now** → executes 6 non-destructive adversarial regulatory attacks live in memory (SoD self-approval, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 tamper, unauthorized Jira workflow release bypass, and 21 CFR 11.70 post-sign snapshot mutation) and proves **6/6 BLOCKED**.
+   - **Tab 3 (`SHA-256 E-Signature Ledger`):** Inspect genesis-to-head cryptographic chaining with live `VALID` vs `REVOKED (Drift)` snapshot-binding indicators, click **Recompute Full SHA-256 Chain** or **Inject 1-Byte Tamper Test**.
+   - **Tab 4 (`Atlassian MCP & skill.md Inspector`):** Invoke all **5 live `rovo:mcp` tools** (`check-change-compliance`, `get-blast-radius`, `verify-audit-chain`, `create-signoff-plan`, `run-fda-inspection-drill`) against any Jira issue key and inspect deterministic JSON payloads (`verdict`, `intact`) + `skill.md` agent descriptor!
 2. **Jira Issue Panel (`TraceVault — Change-Control & Blast Radius`):**
-   - Open any Jira issue (including newly provisioned real tickets or `MED-401`..`MED-403`).
-   - Click **Test Release Lock (Workflow Validator)** → watch Jira's hard release lock reject `MED-401`, then remediate G1–G6 and watch it unlock!
-   - Click **Test Author Self-Approval (Should Block)** → deterministic SoD guard rejects self-signing immediately.
+   - Open any Jira issue (including newly created or provisioned live tickets).
+   - **Live Custom Authoring (Zero Hardcoded Demo Path):** Link a real **Confluence SOP URL** (activates immediate Gate `G2` Stale-SOP Drift) or log a new **ISO 14971 FMEA Hazard (`S×O×D`)** (e.g., `8×5×4 = RPN 160 >= 100`) — immediately recalculates the 21 CFR 11.70 snapshot hash, revokes stale signatures, and re-locks the Jira workflow!
+   - Click **Test Release Lock (Workflow Validator)** & **Test Author Self-Approval (Should Block)** → watch deterministic SoD & release lock enforcement live!
 3. **Rovo Agent & Atlassian MCP (`skill.md`):**
-   - Ask **TraceVault Regulatory Auditor**: *"Is MED-401 safe to release to production?"* or *"Run the 6-vector FDA 483 adversarial inspection drill"*.
-   - Connect any MCP-compatible IDE/agent using [`skill.md`](./skill.md) to invoke `check-change-compliance`, `get-blast-radius`, `verify-audit-chain`, `create-signoff-plan`, and `run-fda-inspection-drill`.
+   - Ask **TraceVault Change Assistant**: *"Summarize the checklist and gate status for MED-401"* or *"Run the 6-vector self-test drill and show results"*.
+   - Connect any MCP-compatible IDE/agent (Claude Code, Cursor, Rovo Studio) using [`skill.md`](./skill.md) (`verdict === "BLOCKED"`, `intact === true`).
 
 ---
 

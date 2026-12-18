@@ -3,14 +3,20 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  ButtonGroup,
   CodeBlock,
   DynamicTable,
   Heading,
   Inline,
   Lozenge,
+  ProgressBar,
   SectionMessage,
   Spinner,
   Stack,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   xcss,
 } from '@forge/react';
@@ -36,6 +42,7 @@ interface DashboardItem {
   blastTier: BlastTier;
   staleSops: number;
   blockerCount: number;
+  currentSnapshotHash?: string;
   isDemoRecord: boolean;
 }
 
@@ -82,6 +89,37 @@ interface FdaDrillReport {
   vectors: FdaDrillVector[];
 }
 
+interface McpPreviewResult {
+  ok: boolean;
+  error?: string;
+  toolName?: string;
+  mcpServer?: string;
+  appTag?: string;
+  actionVerb?: string;
+  issueKey?: string;
+  latencyMs?: number;
+  output?: unknown;
+}
+
+const MCP_TOOLS = [
+  { id: 'check-change-compliance', label: 'check-change-compliance', desc: 'Evaluates all 6 deterministic regulatory gates (G1–G6) & returns verdict' },
+  { id: 'get-blast-radius', label: 'get-blast-radius', desc: 'Traverses Teamwork Graph + Jira/Confluence links for downstream owners' },
+  { id: 'verify-audit-chain', label: 'verify-audit-chain', desc: 'Recomputes SHA-256 hash chain from genesis #0 and returns intact boolean' },
+  { id: 'create-signoff-plan', label: 'create-signoff-plan', desc: 'Generates ordered remediation checklist & eligible independent signers' },
+  { id: 'run-fda-inspection-drill', label: 'run-fda-inspection-drill', desc: 'Executes 6-vector FDA 483 adversarial stress drill non-destructively' },
+] as const;
+
+const SKILL_MD_SNIPPET = `---
+name: tracevault-regulatory-gate
+mcp_server: tracevault-mcp-server
+app_tag: trcvault
+version: 3.0.0
+---
+# Pre-Merge Agent Workflow (Claude Code / Cursor / Rovo)
+1. Call check-change-compliance({ issueKey })
+2. If verdict === "BLOCKED", call get-blast-radius({ issueKey }) & create-signoff-plan({ issueKey })
+3. Before release promotion, call verify-audit-chain({}) and confirm intact === true`;
+
 const kpiCard = xcss({
   backgroundColor: 'elevation.surface.raised',
   padding: 'space.200',
@@ -124,12 +162,22 @@ const CommandCenterApp = () => {
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
   const [drillReport, setDrillReport] = useState<FdaDrillReport | null>(null);
   const [selectedPack, setSelectedPack] = useState<'medtech' | 'aerospace' | 'fintech'>('medtech');
+  const [mcpIssueKey, setMcpIssueKey] = useState<string>('MED-401');
+  const [mcpPreview, setMcpPreview] = useState<McpPreviewResult | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     try {
       const res = await invoke<DashboardPayload>('getDashboard');
       setData(res);
+      if (res.meta?.activeIndustryPack) {
+        setSelectedPack(res.meta.activeIndustryPack);
+      }
+      if (res.items.length > 0) {
+        setMcpIssueKey((prev) =>
+          res.items.some((i) => i.issueKey === prev) ? prev : res.items[0].issueKey
+        );
+      }
     } catch (err) {
       setStatusMessage({
         appearance: 'error',
@@ -162,7 +210,7 @@ const CommandCenterApp = () => {
       setStatusMessage({
         appearance: 'success',
         title: `Loaded ${pack.toUpperCase()} Regulation Pack`,
-        body: `Loaded ${res.changesCount} regulated change requests and ${res.ledgerBlocks} verified SHA-256 signature blocks for ${pack.toUpperCase()}.`,
+        body: `Loaded ${res.changesCount} regulated change requests and ${res.ledgerBlocks} verified SHA-256 signature blocks for ${pack.toUpperCase()} (live Jira records & revoked signatures strictly preserved).`,
       });
       setPacketMarkdown(null);
       await loadDashboard();
@@ -197,10 +245,10 @@ const CommandCenterApp = () => {
       }>('simulateTamper', { targetIndex: 0 });
       setStatusMessage({
         appearance: 'warning',
-        title: 'Non-Destructive Tamper Simulation Passed (Breach Detected Immediately)',
+        title: 'Non-Destructive 1-Byte Tamper Test Passed (Breach Detected Instantly)',
         body: res.simulated
           ? `Injected 1 unauthorized edit into block #${res.targetIndex} (${res.tamperedField}) in memory → Verifier returned intact=${String(res.verification.intact)}: ${res.verification.reason}`
-          : 'Ledger has 0 blocks; load demo dataset first to simulate tamper detection.',
+          : 'Ledger has 0 blocks; load a regulation pack first to simulate tamper detection.',
       });
     } finally {
       setBusy(false);
@@ -219,7 +267,7 @@ const CommandCenterApp = () => {
         setStatusMessage({
           appearance: 'information',
           title: `Exported ${res.packet.packetId}`,
-          body: `Deterministic 21 CFR Part 11 / ISO 13485 evidence packet ready for ${issueKey}.`,
+          body: `Inspection-ready FDA 21 CFR Part 11 / ISO 13485 evidence dossier compiled for ${issueKey}.`,
         });
       }
     } finally {
@@ -290,12 +338,34 @@ const CommandCenterApp = () => {
     }
   };
 
+  const handleRunMcpTool = async (toolName: string) => {
+    setBusy(true);
+    try {
+      const res = await invoke<McpPreviewResult>('runMcpToolPreview', {
+        toolName,
+        issueKey: mcpIssueKey,
+      });
+      setMcpPreview(res);
+      setStatusMessage({
+        appearance: res.ok ? 'success' : 'error',
+        title: res.ok
+          ? `Atlassian MCP Tool "${toolName}" Executed (${res.latencyMs}ms)`
+          : `MCP Tool Error (${toolName})`,
+        body: res.ok
+          ? `Invoked deterministic rovo:mcp handler on ${mcpIssueKey} via tracevault-mcp-server (tag: trcvault). Inspect full JSON payload in the Atlassian MCP Inspector tab.`
+          : res.error ?? 'Unknown error invoking MCP tool.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <Box padding="space.300">
         <Inline space="space.100" alignBlock="center">
           <Spinner size="large" />
-          <Text>Loading TraceVault Regulatory Command Center...</Text>
+          <Text>Loading TraceVault v3.0 Regulatory Command Center...</Text>
         </Inline>
       </Box>
     );
@@ -309,14 +379,46 @@ const CommandCenterApp = () => {
     );
   }
 
+  const snapshotByKey = new Map<string, string>();
+  for (const item of data.items) {
+    if (item.currentSnapshotHash) {
+      snapshotByKey.set(item.issueKey, item.currentSnapshotHash);
+    }
+  }
+
+  const avgComplianceScore =
+    data.items.length > 0
+      ? Math.round(
+          data.items.reduce((acc, item) => acc + item.complianceScore, 0) / data.items.length
+        )
+      : 0;
+
   const changeRows = data.items.map((item) => ({
     key: item.issueKey,
     cells: [
-      { key: 'key', content: <Text weight="semibold">{item.issueKey}</Text> },
+      {
+        key: 'key',
+        content: (
+          <Inline space="space.050" alignBlock="center">
+            <Text weight="semibold">{item.issueKey}</Text>
+            {!item.isDemoRecord && <Lozenge appearance="new">LIVE</Lozenge>}
+          </Inline>
+        ),
+      },
       { key: 'summary', content: <Text>{item.summary}</Text> },
       { key: 'class', content: <Lozenge appearance="new">{item.riskClass}</Lozenge> },
       { key: 'verdict', content: <Lozenge appearance={verdictAppearance(item.verdict)} isBold>{item.verdict}</Lozenge> },
-      { key: 'gates', content: <Badge appearance={item.passedCount === item.totalGates ? 'added' : 'important'}>{item.passedCount}/{item.totalGates}</Badge> },
+      {
+        key: 'gates',
+        content: (
+          <Stack space="space.050">
+            <Badge appearance={item.passedCount === item.totalGates ? 'added' : 'important'}>
+              {item.passedCount}/{item.totalGates} ({item.complianceScore}%)
+            </Badge>
+            <ProgressBar value={item.complianceScore / 100} />
+          </Stack>
+        ),
+      },
       { key: 'blast', content: <Lozenge appearance={blastAppearance(item.blastTier)}>{item.blastTier} ({item.blastScore})</Lozenge> },
       {
         key: 'export',
@@ -342,40 +444,53 @@ const CommandCenterApp = () => {
     ],
   }));
 
-  const ledgerRows = data.ledger.map((block) => ({
-    key: block.blockHash,
-    cells: [
-      { key: 'idx', content: <Lozenge appearance="success">#{block.index}</Lozenge> },
-      { key: 'issue', content: <Text weight="semibold">{block.issueKey}</Text> },
-      { key: 'signer', content: <Text>{block.signerName} ({block.signerRole})</Text> },
-      { key: 'meaning', content: <Text>{block.meaning}</Text> },
-      { key: 'time', content: <Text>{block.signedAt.slice(0, 19).replace('T', ' ')}Z</Text> },
-      { key: 'hash', content: <Text>{block.blockHash.slice(0, 18)}...</Text> },
-    ],
-  }));
+  const ledgerRows = data.ledger.map((block) => {
+    const currentSnap = snapshotByKey.get(block.issueKey);
+    const isRevoked = Boolean(currentSnap && block.changeSnapshotHash !== currentSnap);
+    const isRejected = block.decision === 'REJECTED';
+    return {
+      key: block.blockHash,
+      cells: [
+        { key: 'idx', content: <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>#{block.index}</Lozenge> },
+        { key: 'issue', content: <Text weight="semibold">{block.issueKey}</Text> },
+        { key: 'signer', content: <Text>{block.signerName} ({block.signerRole})</Text> },
+        {
+          key: 'state',
+          content: (
+            <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>
+              {isRevoked ? 'REVOKED (Drift)' : isRejected ? 'REJECTED' : 'VALID'}
+            </Lozenge>
+          ),
+        },
+        { key: 'time', content: <Text>{block.signedAt.slice(0, 19).replace('T', ' ')}Z</Text> },
+        { key: 'hash', content: <Text>{block.blockHash.slice(0, 18)}...</Text> },
+      ],
+    };
+  });
 
   return (
-    <Box padding="space.300">
-      <Stack space="space.300">
-        <Inline spread="space-between" alignBlock="center">
+    <Box padding="space.200">
+      <Stack space="space.200">
+        <Inline spread="space-between" alignBlock="center" shouldWrap>
           <Stack space="space.050">
-            <Heading as="h1">TraceVault Regulatory Command Center</Heading>
+            <Inline space="space.100" alignBlock="center">
+              <Heading as="h2">TraceVault Regulatory Command Center</Heading>
+              <Lozenge appearance="new" isBold>v3.0</Lozenge>
+              <Lozenge appearance="success">Runs on Atlassian</Lozenge>
+            </Inline>
             <Text>
-              Deterministic FDA 21 CFR Part 11 / ISO 13485 Change-Control, Teamwork Graph Blast-Radius & SHA-256 E-Signature Ledger
+              Deterministic FDA 21 CFR Part 11 · ISO 13485 · DO-178C · SOX 404 Change-Control, Workflow Release Lock & Atlassian MCP Engine
             </Text>
           </Stack>
-          <Inline space="space.100">
+          <Inline space="space.100" shouldWrap>
             <Button appearance="primary" isDisabled={busy} onClick={() => void handleProvisionLiveJira()}>
               Provision Live Jira Tickets
             </Button>
             <Button appearance="warning" isDisabled={busy} onClick={() => void handleRunFdaDrill()}>
-              Run FDA 483 Stress Drill (6 Vectors)
+              Run 6-Vector FDA 483 Drill
             </Button>
-            <Button appearance="primary" isDisabled={busy} onClick={() => void handleVerifyChain()}>
+            <Button appearance="subtle" isDisabled={busy} onClick={() => void handleVerifyChain()}>
               Verify SHA-256 Chain
-            </Button>
-            <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSimulateTamper()}>
-              Tamper Test
             </Button>
             <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSeedDemo(true)}>
               Reset Pack
@@ -383,74 +498,46 @@ const CommandCenterApp = () => {
           </Inline>
         </Inline>
 
-        <Box xcss={chainCard}>
-          <Inline spread="space-between" alignBlock="center">
-            <Stack space="space.050">
-              <Text weight="semibold">Specialized Industry Regulation Packs (Switch or Provision Real Jira Tickets)</Text>
-              <Text>
-                MedTech (FDA 21 CFR Part 11 / ISO 13485) · Aerospace (DO-178C DAL-A / AS9100D) · FinTech (SOX 404 / PCI-DSS 4.0)
-              </Text>
-            </Stack>
-            <Inline space="space.100">
-              <Button
-                appearance={selectedPack === 'medtech' ? 'primary' : 'subtle'}
-                isDisabled={busy}
-                onClick={() => void handleSeedDemo(false, 'medtech')}
-              >
-                MedTech (FDA)
-              </Button>
-              <Button
-                appearance={selectedPack === 'aerospace' ? 'primary' : 'subtle'}
-                isDisabled={busy}
-                onClick={() => void handleSeedDemo(false, 'aerospace')}
-              >
-                Aerospace (DO-178C)
-              </Button>
-              <Button
-                appearance={selectedPack === 'fintech' ? 'primary' : 'subtle'}
-                isDisabled={busy}
-                onClick={() => void handleSeedDemo(false, 'fintech')}
-              >
-                FinTech (SOX/PCI)
-              </Button>
-            </Inline>
-          </Inline>
-        </Box>
-
         {statusMessage && (
           <SectionMessage appearance={statusMessage.appearance} title={statusMessage.title}>
             <Text>{statusMessage.body}</Text>
           </SectionMessage>
         )}
 
-        <Inline space="space.200">
+        <Inline space="space.150" shouldWrap>
           <Box xcss={kpiCard}>
             <Stack space="space.050">
-              <Text>Tracked Regulated Changes</Text>
+              <Text>Tracked Changes</Text>
               <Heading as="h2">{data.summary.totalChanges}</Heading>
             </Stack>
           </Box>
           <Box xcss={kpiCard}>
             <Stack space="space.050">
-              <Text>CLEARED for Release</Text>
+              <Text>CLEARED</Text>
               <Heading as="h2">{data.summary.cleared}</Heading>
             </Stack>
           </Box>
           <Box xcss={kpiCard}>
             <Stack space="space.050">
-              <Text>IN REVIEW (Awaiting Sign-Off)</Text>
+              <Text>IN REVIEW</Text>
               <Heading as="h2">{data.summary.inReview}</Heading>
             </Stack>
           </Box>
           <Box xcss={kpiCard}>
             <Stack space="space.050">
-              <Text>BLOCKED (Safety/SOP Drift)</Text>
+              <Text>BLOCKED</Text>
               <Heading as="h2">{data.summary.blocked}</Heading>
             </Stack>
           </Box>
           <Box xcss={kpiCard}>
             <Stack space="space.050">
-              <Text>SHA-256 Audit Ledger</Text>
+              <Text>Fleet Gate Health ({avgComplianceScore}%)</Text>
+              <ProgressBar value={avgComplianceScore / 100} />
+            </Stack>
+          </Box>
+          <Box xcss={kpiCard}>
+            <Stack space="space.050">
+              <Text>SHA-256 Ledger</Text>
               <Inline space="space.100" alignBlock="center">
                 <Heading as="h2">{data.summary.ledgerBlocks}</Heading>
                 <Lozenge appearance={data.summary.chainIntact ? 'success' : 'removed'} isBold>
@@ -461,115 +548,301 @@ const CommandCenterApp = () => {
           </Box>
         </Inline>
 
-        <Stack space="space.150">
-          <Heading as="h2">Release Readiness Matrix</Heading>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'key', content: 'Change Key' },
-                { key: 'summary', content: 'Summary' },
-                { key: 'class', content: 'Risk Class' },
-                { key: 'verdict', content: 'Verdict' },
-                { key: 'gates', content: 'Gates' },
-                { key: 'blast', content: 'Blast Radius' },
-                { key: 'export', content: 'Evidence' },
-              ],
-            }}
-            rows={changeRows}
-          />
-        </Stack>
+        <Tabs id="tracevault-command-tabs">
+          <TabList>
+            <Tab>Release Readiness Matrix ({data.items.length})</Tab>
+            <Tab>FDA 483 Stress Lab (6 Vectors)</Tab>
+            <Tab>SHA-256 E-Signature Ledger ({data.ledger.length})</Tab>
+            <Tab>Atlassian MCP & skill.md Inspector (5 Tools)</Tab>
+          </TabList>
 
-        {drillReport && (
-          <Stack space="space.150">
-            <Inline space="space.100" alignBlock="center">
-              <Heading as="h2">FDA 483 Adversarial Inspection Drill Results</Heading>
-              <Lozenge appearance={drillReport.overallGrade === 'AUDIT-READY' ? 'success' : 'removed'} isBold>
-                {drillReport.overallGrade} ({drillReport.vectorsBlocked}/{drillReport.vectorsTested})
-              </Lozenge>
-            </Inline>
-            <DynamicTable
-              head={{
-                cells: [
-                  { key: 'id', content: 'Vector' },
-                  { key: 'name', content: 'Attack Scenario' },
-                  { key: 'std', content: 'Regulation' },
-                  { key: 'layer', content: 'Enforcement Layer' },
-                  { key: 'res', content: 'Result' },
-                  { key: 'ev', content: 'Deterministic Proof' },
-                ],
-              }}
-              rows={drillReport.vectors.map((v) => ({
-                key: v.id,
-                cells: [
-                  { key: 'id', content: <Lozenge appearance="new">{v.id}</Lozenge> },
-                  { key: 'name', content: <Text weight="semibold">{v.vectorName}</Text> },
-                  { key: 'std', content: <Text>{v.regulationRef}</Text> },
-                  { key: 'layer', content: <Text>{v.enforcementLayer}</Text> },
-                  {
-                    key: 'res',
-                    content: (
-                      <Lozenge appearance={v.caught ? 'success' : 'removed'} isBold>
-                        {v.caught ? 'BLOCKED' : 'BREACH'}
-                      </Lozenge>
-                    ),
-                  },
-                  { key: 'ev', content: <Text>{v.evidence}</Text> },
-                ],
-              }))}
-            />
-          </Stack>
-        )}
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.200">
+                <Box xcss={chainCard}>
+                  <Inline spread="space-between" alignBlock="center" shouldWrap>
+                    <Stack space="space.050">
+                      <Text weight="semibold">Specialized Industry Regulation Packs</Text>
+                      <Text>
+                        MedTech (FDA 21 CFR Part 11 / ISO 13485) · Aerospace (DO-178C DAL-A / AS9100D) · FinTech (SOX 404 / PCI-DSS 4.0)
+                      </Text>
+                    </Stack>
+                    <ButtonGroup>
+                      <Button
+                        appearance={selectedPack === 'medtech' ? 'primary' : 'subtle'}
+                        isDisabled={busy}
+                        onClick={() => void handleSeedDemo(false, 'medtech')}
+                      >
+                        MedTech (FDA)
+                      </Button>
+                      <Button
+                        appearance={selectedPack === 'aerospace' ? 'primary' : 'subtle'}
+                        isDisabled={busy}
+                        onClick={() => void handleSeedDemo(false, 'aerospace')}
+                      >
+                        Aerospace (DO-178C)
+                      </Button>
+                      <Button
+                        appearance={selectedPack === 'fintech' ? 'primary' : 'subtle'}
+                        isDisabled={busy}
+                        onClick={() => void handleSeedDemo(false, 'fintech')}
+                      >
+                        FinTech (SOX/PCI)
+                      </Button>
+                    </ButtonGroup>
+                  </Inline>
+                </Box>
 
-        <Stack space="space.150">
-          <Heading as="h2">21 CFR Part 11 SHA-256 Electronic Signature Ledger</Heading>
-          <Text>{data.chainVerification.reason} (Head: {data.chainVerification.headHash.slice(0, 24)}...)</Text>
-          <Inline space="space.100" alignBlock="center" shouldWrap>
-            <Box xcss={chainCard}>
-              <Stack space="space.050">
-                <Lozenge appearance="default">GENESIS</Lozenge>
-                <Text>000000000000...</Text>
+                <DynamicTable
+                  head={{
+                    cells: [
+                      { key: 'key', content: 'Change Key' },
+                      { key: 'summary', content: 'Summary' },
+                      { key: 'class', content: 'Risk Class' },
+                      { key: 'verdict', content: 'Verdict' },
+                      { key: 'gates', content: 'Gates (G1–G6)' },
+                      { key: 'blast', content: 'Blast Radius' },
+                      { key: 'export', content: 'Actions' },
+                    ],
+                  }}
+                  rows={changeRows}
+                />
+
+                {packetMarkdown && (
+                  <Stack space="space.100">
+                    <Heading as="h3">21 CFR Part 11 Auditor Evidence Packet</Heading>
+                    <CodeBlock language="markdown" text={packetMarkdown} />
+                  </Stack>
+                )}
               </Stack>
             </Box>
-            {data.ledger.slice(-5).map((blk, i, arr) => (
-              <Inline key={blk.blockHash} space="space.100" alignBlock="center">
-                <Text weight="bold">→</Text>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.200">
                 <Box xcss={chainCard}>
-                  <Stack space="space.050">
-                    <Inline space="space.050">
-                      <Lozenge appearance={i === arr.length - 1 ? 'success' : 'inprogress'} isBold>
-                        #{blk.index} {blk.issueKey}
-                      </Lozenge>
-                      {i === arr.length - 1 && <Lozenge appearance="new">HEAD</Lozenge>}
+                  <Inline spread="space-between" alignBlock="center" shouldWrap>
+                    <Stack space="space.050">
+                      <Text weight="semibold">Non-Destructive 6-Vector FDA 483 / ISO 13485 Adversarial Stress Drill</Text>
+                      <Text>
+                        Executes 6 live compliance bypass attacks entirely in memory (zero mutation to persisted KVS records): Author Self-Approval SoD, Stale-SOP Drift, RPN=180 FMEA Hazard, 1-Byte SHA-256 Tamper, Unauthorized Workflow Release Bypass, and 21 CFR 11.70 Post-Sign Snapshot Mutation.
+                      </Text>
+                    </Stack>
+                    <Inline space="space.100">
+                      <Button appearance="warning" isDisabled={busy} onClick={() => void handleRunFdaDrill()}>
+                        Execute 6-Vector Drill Now
+                      </Button>
+                      <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSimulateTamper()}>
+                        Simulate 1-Byte Tamper
+                      </Button>
                     </Inline>
-                    <Text>prev: {blk.prevHash.slice(0, 10)}...</Text>
-                    <Text weight="semibold">hash: {blk.blockHash.slice(0, 12)}...</Text>
-                    <Text>snap: {blk.changeSnapshotHash.slice(0, 10)}...</Text>
+                  </Inline>
+                </Box>
+
+                {drillReport ? (
+                  <Stack space="space.150">
+                    <Inline space="space.100" alignBlock="center">
+                      <Heading as="h3">Adversarial Enforcement Proof</Heading>
+                      <Lozenge appearance={drillReport.overallGrade === 'AUDIT-READY' ? 'success' : 'removed'} isBold>
+                        {drillReport.overallGrade} ({drillReport.vectorsBlocked}/{drillReport.vectorsTested} BLOCKED)
+                      </Lozenge>
+                    </Inline>
+                    <DynamicTable
+                      head={{
+                        cells: [
+                          { key: 'id', content: 'Vector' },
+                          { key: 'name', content: 'Attack Scenario' },
+                          { key: 'std', content: 'Regulation' },
+                          { key: 'layer', content: 'Enforcement Layer' },
+                          { key: 'res', content: 'Result' },
+                          { key: 'ev', content: 'Deterministic Proof' },
+                        ],
+                      }}
+                      rows={drillReport.vectors.map((v) => ({
+                        key: v.id,
+                        cells: [
+                          { key: 'id', content: <Lozenge appearance="new">{v.id}</Lozenge> },
+                          { key: 'name', content: <Text weight="semibold">{v.vectorName}</Text> },
+                          { key: 'std', content: <Text>{v.regulationRef}</Text> },
+                          { key: 'layer', content: <Text>{v.enforcementLayer}</Text> },
+                          {
+                            key: 'res',
+                            content: (
+                              <Lozenge appearance={v.caught ? 'success' : 'removed'} isBold>
+                                {v.caught ? 'BLOCKED' : 'BREACH'}
+                              </Lozenge>
+                            ),
+                          },
+                          { key: 'ev', content: <Text>{v.evidence}</Text> },
+                        ],
+                      }))}
+                    />
+                  </Stack>
+                ) : (
+                  <SectionMessage appearance="information" title="Ready to Stress-Test Controls">
+                    <Text>Click "Execute 6-Vector Drill Now" above to run all 6 adversarial FDA 483 bypass scenarios live in memory.</Text>
+                  </SectionMessage>
+                )}
+              </Stack>
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.200">
+                <Inline spread="space-between" alignBlock="center" shouldWrap>
+                  <Text>
+                    {data.chainVerification.reason} (Head: {data.chainVerification.headHash.slice(0, 24)}...)
+                  </Text>
+                  <Inline space="space.100">
+                    <Button appearance="primary" isDisabled={busy} onClick={() => void handleVerifyChain()}>
+                      Recompute Full SHA-256 Chain
+                    </Button>
+                    <Button appearance="subtle" isDisabled={busy} onClick={() => void handleSimulateTamper()}>
+                      Inject 1-Byte Tamper Test
+                    </Button>
+                  </Inline>
+                </Inline>
+
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Box xcss={chainCard}>
+                    <Stack space="space.050">
+                      <Lozenge appearance="default">GENESIS</Lozenge>
+                      <Text>000000000000...</Text>
+                    </Stack>
+                  </Box>
+                  {data.ledger.slice(-5).map((blk, i, arr) => {
+                    const currentSnap = snapshotByKey.get(blk.issueKey);
+                    const isRevoked = Boolean(currentSnap && blk.changeSnapshotHash !== currentSnap);
+                    return (
+                      <Inline key={blk.blockHash} space="space.100" alignBlock="center">
+                        <Text weight="bold">→</Text>
+                        <Box xcss={chainCard}>
+                          <Stack space="space.050">
+                            <Inline space="space.050">
+                              <Lozenge appearance={isRevoked ? 'removed' : i === arr.length - 1 ? 'success' : 'inprogress'} isBold>
+                                #{blk.index} {blk.issueKey}
+                              </Lozenge>
+                              {isRevoked && <Lozenge appearance="removed">REVOKED</Lozenge>}
+                              {!isRevoked && i === arr.length - 1 && <Lozenge appearance="new">HEAD</Lozenge>}
+                            </Inline>
+                            <Text>prev: {blk.prevHash.slice(0, 10)}...</Text>
+                            <Text weight="semibold">hash: {blk.blockHash.slice(0, 12)}...</Text>
+                            <Text>snap: {blk.changeSnapshotHash.slice(0, 10)}...</Text>
+                          </Stack>
+                        </Box>
+                      </Inline>
+                    );
+                  })}
+                </Inline>
+
+                <DynamicTable
+                  head={{
+                    cells: [
+                      { key: 'idx', content: 'Block' },
+                      { key: 'issue', content: 'Change Key' },
+                      { key: 'signer', content: 'Signer & Role' },
+                      { key: 'state', content: '21 CFR 11.70 Binding' },
+                      { key: 'time', content: 'Timestamp (UTC)' },
+                      { key: 'hash', content: 'SHA-256 Hash' },
+                    ],
+                  }}
+                  rows={ledgerRows}
+                />
+              </Stack>
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.200">
+              <Stack space="space.200">
+                <Box xcss={chainCard}>
+                  <Stack space="space.150">
+                    <Inline spread="space-between" alignBlock="center" shouldWrap>
+                      <Stack space="space.050">
+                        <Inline space="space.100" alignBlock="center">
+                          <Heading as="h3">Atlassian MCP (`rovo:mcp`) Live Tool Inspector</Heading>
+                          <Lozenge appearance="new">tracevault-mcp-server</Lozenge>
+                          <Lozenge appearance="success">tag: trcvault</Lozenge>
+                        </Inline>
+                        <Text>
+                          Invoke the exact deterministic Forge action handlers exposed over Atlassian MCP to Claude Code, Cursor, and Rovo Studio.
+                        </Text>
+                      </Stack>
+                      <Inline space="space.050" alignBlock="center">
+                        <Text weight="semibold">Target Issue:</Text>
+                        <ButtonGroup>
+                          {data.items.slice(0, 6).map((item) => (
+                            <Button
+                              key={item.issueKey}
+                              appearance={mcpIssueKey === item.issueKey ? 'primary' : 'subtle'}
+                              isDisabled={busy}
+                              onClick={() => setMcpIssueKey(item.issueKey)}
+                            >
+                              {item.issueKey}
+                            </Button>
+                          ))}
+                        </ButtonGroup>
+                      </Inline>
+                    </Inline>
+
+                    <DynamicTable
+                      head={{
+                        cells: [
+                          { key: 'tool', content: 'MCP Tool (`rovo:mcp`)' },
+                          { key: 'verb', content: 'Verb' },
+                          { key: 'desc', content: 'Deterministic Capability' },
+                          { key: 'run', content: 'Live Test' },
+                        ],
+                      }}
+                      rows={MCP_TOOLS.map((t) => ({
+                        key: t.id,
+                        cells: [
+                          { key: 'tool', content: <Text weight="semibold">{t.label}</Text> },
+                          { key: 'verb', content: <Lozenge appearance="inprogress">GET</Lozenge> },
+                          { key: 'desc', content: <Text>{t.desc}</Text> },
+                          {
+                            key: 'run',
+                            content: (
+                              <Button
+                                appearance="primary"
+                                isDisabled={busy}
+                                onClick={() => void handleRunMcpTool(t.id)}
+                              >
+                                Invoke Live
+                              </Button>
+                            ),
+                          },
+                        ],
+                      }))}
+                    />
                   </Stack>
                 </Box>
-              </Inline>
-            ))}
-          </Inline>
-          <DynamicTable
-            head={{
-              cells: [
-                { key: 'idx', content: 'Block' },
-                { key: 'issue', content: 'Change Key' },
-                { key: 'signer', content: 'Signer & Role' },
-                { key: 'meaning', content: '21 CFR 11.50 Meaning' },
-                { key: 'time', content: 'Timestamp (UTC)' },
-                { key: 'hash', content: 'SHA-256 Hash' },
-              ],
-            }}
-            rows={ledgerRows}
-          />
-        </Stack>
 
-        {packetMarkdown && (
-          <Stack space="space.100">
-            <Heading as="h2">Auditor Evidence Packet Preview</Heading>
-            <CodeBlock language="markdown" text={packetMarkdown} />
-          </Stack>
-        )}
+                {mcpPreview && mcpPreview.ok && (
+                  <Stack space="space.100">
+                    <Inline space="space.100" alignBlock="center">
+                      <Heading as="h4">
+                        Live MCP JSON Response — {mcpPreview.toolName} ({mcpPreview.issueKey})
+                      </Heading>
+                      <Lozenge appearance="success">{mcpPreview.latencyMs}ms</Lozenge>
+                    </Inline>
+                    <CodeBlock
+                      language="json"
+                      text={JSON.stringify(mcpPreview.output, null, 2)}
+                    />
+                  </Stack>
+                )}
+
+                <Stack space="space.100">
+                  <Heading as="h4">Open-Source Agent Skill Descriptor (`skill.md`)</Heading>
+                  <CodeBlock language="yaml" text={SKILL_MD_SNIPPET} />
+                </Stack>
+              </Stack>
+            </Box>
+          </TabPanel>
+        </Tabs>
       </Stack>
     </Box>
   );

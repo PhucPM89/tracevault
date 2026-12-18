@@ -1,7 +1,7 @@
 ---
 name: tracevault-regulatory-gate
 description: Pre-flight FDA 21 CFR Part 11 / ISO 13485 / SOC2 change-control verification, Teamwork Graph blast-radius discovery, and SHA-256 electronic signature audit chain checks via Atlassian MCP (`rovo:mcp`).
-version: 2.9.0
+version: 3.0.0
 mcp_server: tracevault-mcp-server
 app_tag: trcvault
 ---

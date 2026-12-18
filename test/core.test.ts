@@ -7,6 +7,12 @@ import {
   runGetBlastRadiusAction,
   runVerifyAuditChainAction,
 } from '../src/actions/rovoActions';
+import {
+  applyNewFmeaRisk,
+  applyNewLinkedSop,
+  validateAndBuildFmeaRisk,
+  validateAndBuildLinkedSop,
+} from '../src/core/authoring';
 import { computeBlastRadius } from '../src/core/blastRadius';
 import {
   buildSignoffPlan,
@@ -631,4 +637,106 @@ test('TV-R5-MED-1: FDA 483 drill passes 6/6 even when switched to Aerospace pack
   assert.equal(report.overallGrade, 'AUDIT-READY');
   assert.equal(report.vectorsTested, 6);
   assert.equal(report.vectorsBlocked, 6);
+});
+
+test('TV-V3-1: validateAndBuildFmeaRisk rejects out-of-range S/O/D factors and invalid hazard lengths', () => {
+  const badS = validateAndBuildFmeaRisk([], { hazard: 'Watchdog drift', severity: 11, occurrence: 5, detection: 4 });
+  assert.equal(badS.ok, false);
+  const badZero = validateAndBuildFmeaRisk([], { hazard: 'Watchdog drift', severity: 5, occurrence: 0, detection: 4 });
+  assert.equal(badZero.ok, false);
+  const badFloat = validateAndBuildFmeaRisk([], { hazard: 'Watchdog drift', severity: 5.5, occurrence: 4, detection: 4 });
+  assert.equal(badFloat.ok, false);
+  const shortTitle = validateAndBuildFmeaRisk([], { hazard: 'Bad', severity: 5, occurrence: 4, detection: 4 });
+  assert.equal(shortTitle.ok, false);
+});
+
+test('TV-V3-2: Adding high-RPN FMEA hazard to a CLEARED change revokes prior signatures (21 CFR 11.70) and re-locks workflow', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med403 = structuredClone(changes['MED-403']);
+  assert.equal(evaluateCompliance(med403, ledger).verdict, 'CLEARED');
+
+  const built = validateAndBuildFmeaRisk(med403.fmeaRisks, {
+    hazard: 'Unbounded BLE telemetry packet flood under low battery',
+    severity: 8,
+    occurrence: 5,
+    detection: 4,
+  });
+  assert.equal(built.ok, true);
+  if (!built.ok) return;
+  assert.equal(built.rpn, 160);
+
+  const mutated = applyNewFmeaRisk(med403, built.risk, '2026-12-18T16:00:00.000Z');
+  const report = evaluateCompliance(mutated, ledger);
+  assert.equal(report.verdict, 'BLOCKED');
+  assert.equal(report.staleSignatureCount, 2);
+  assert.equal(report.gates.find((g) => g.gateId === 'G3')?.status, 'FAIL');
+
+  const lock = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    changes: { ...changes, 'MED-403': mutated },
+    ledger,
+  });
+  assert.equal(lock.result, false);
+});
+
+test('TV-V3-3: validateAndBuildLinkedSop enforces https:// URLs and normalizes Confluence page IDs to CONF-<id>', () => {
+  const badUrl = validateAndBuildLinkedSop([], { title: 'SOP-209 Thermal Limit', url: 'http://insecure.example/sop' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(badUrl.ok, false);
+
+  const good = validateAndBuildLinkedSop(
+    [],
+    {
+      title: 'SOP-209 Thermal Calibration',
+      url: 'https://example.atlassian.net/wiki/spaces/QMS/pages/987654321/SOP-209',
+    },
+    '2026-12-18T12:00:00.000Z'
+  );
+  assert.equal(good.ok, true);
+  if (!good.ok) return;
+  assert.equal(good.sop.id, 'CONF-987654321');
+  assert.ok(Date.parse(good.sop.lastReviewedAt) < Date.parse('2026-12-18T12:00:00.000Z'));
+});
+
+test('TV-V3-4: Linking a new Confluence SOP to a CLEARED change triggers Gate G2 Stale-SOP Drift and revokes signatures', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med403 = structuredClone(changes['MED-403']);
+  const built = validateAndBuildLinkedSop(
+    med403.sops,
+    { title: 'SOP-312 Post-Market Sterilization Check', url: 'https://pm-p.atlassian.net/wiki/spaces/QMS/pages/555111/SOP-312' },
+    med403.lastModifiedAt
+  );
+  assert.equal(built.ok, true);
+  if (!built.ok) return;
+
+  const updated = applyNewLinkedSop(med403, built.sop, '2026-12-18T16:10:00.000Z');
+  const report = evaluateCompliance(updated, ledger);
+  assert.equal(report.verdict, 'BLOCKED');
+  assert.equal(report.gates.find((g) => g.gateId === 'G2')?.status, 'FAIL');
+  assert.equal(report.staleSignatureCount, 2);
+});
+
+test('TV-V3-5: All 5 Atlassian MCP actions expose exact skill.md schema fields (verdict, intact, vectorsBlocked=6)', async () => {
+  const ds = buildMedTechDemoDataset();
+  const deps = { loadState: async () => ({ changes: ds.changes, ledger: ds.ledger }) };
+
+  const comp = await runCheckComplianceAction({ issueKey: 'MED-401' }, deps);
+  assert.equal(comp.verdict, 'BLOCKED');
+  assert.equal(comp.gates.length, 6);
+
+  const blast = await runGetBlastRadiusAction({ issueKey: 'MED-401' }, deps);
+  assert.equal(blast.issueKey, 'MED-401');
+  assert.ok(blast.blastScore > 0);
+
+  const chain = await runVerifyAuditChainAction({}, deps);
+  assert.equal(chain.intact, true);
+
+  const plan = await runCreateSignoffPlanAction({ issueKey: 'MED-401' }, deps);
+  assert.equal(plan.readyToRelease, false);
+  assert.ok(plan.steps.length > 0);
+
+  const drill = await runFdaInspectionDrillAction({}, deps);
+  assert.equal(drill.overallGrade, 'AUDIT-READY');
+  assert.equal(drill.vectorsBlocked, 6);
 });
