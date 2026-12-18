@@ -95,10 +95,12 @@ const IssuePanelApp = () => {
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
   const [newSopTitle, setNewSopTitle] = useState<string>('');
   const [newSopUrl, setNewSopUrl] = useState<string>('');
+  const [sopFormKey, setSopFormKey] = useState<number>(0);
   const [newHazard, setNewHazard] = useState<string>('');
   const [newSeverity, setNewSeverity] = useState<string>('8');
   const [newOccurrence, setNewOccurrence] = useState<string>('5');
   const [newDetection, setNewDetection] = useState<string>('4');
+  const [fmeaFormKey, setFmeaFormKey] = useState<number>(0);
 
   const loadCompliance = useCallback(async (overrideKey?: string) => {
     setLoading(true);
@@ -229,6 +231,7 @@ const IssuePanelApp = () => {
     if (ok) {
       setNewSopTitle('');
       setNewSopUrl('');
+      setSopFormKey((k) => k + 1);
     }
   };
 
@@ -245,6 +248,7 @@ const IssuePanelApp = () => {
     );
     if (ok) {
       setNewHazard('');
+      setFmeaFormKey((k) => k + 1);
     }
   };
 
@@ -550,11 +554,11 @@ const IssuePanelApp = () => {
               <Box xcss={cardStyle}>
                 <Stack space="space.100">
                   <Text weight="semibold">+ Link Confluence SOP (Activates Live G2 Drift & 21 CFR 11.70 Re-Hash)</Text>
-                  <Inline space="space.100" shouldWrap>
+                  <Inline key={`sop-form-${sopFormKey}`} space="space.100" shouldWrap>
                     <Box>
                       <Textfield
                         name="newSopTitle"
-                        value={newSopTitle}
+                        defaultValue=""
                         onChange={(e) => setNewSopTitle(e.target.value)}
                         placeholder="SOP Title (e.g., SOP-209 Sterilization Check)"
                       />
@@ -562,7 +566,7 @@ const IssuePanelApp = () => {
                     <Box>
                       <Textfield
                         name="newSopUrl"
-                        value={newSopUrl}
+                        defaultValue=""
                         onChange={(e) => setNewSopUrl(e.target.value)}
                         placeholder="Confluence URL (optional https://...)"
                       />
@@ -593,11 +597,11 @@ const IssuePanelApp = () => {
               <Box xcss={cardStyle}>
                 <Stack space="space.100">
                   <Text weight="semibold">+ Log New ISO 14971 FMEA Hazard (Live RPN = S×O×D ≥ 100 Blocks Release)</Text>
-                  <Inline space="space.100" shouldWrap>
+                  <Inline key={`fmea-form-${fmeaFormKey}`} space="space.100" shouldWrap>
                     <Box>
                       <Textfield
                         name="newHazard"
-                        value={newHazard}
+                        defaultValue=""
                         onChange={(e) => setNewHazard(e.target.value)}
                         placeholder="Hazard description (e.g., Telemetry timeout under load)"
                       />
@@ -605,7 +609,7 @@ const IssuePanelApp = () => {
                     <Box>
                       <Textfield
                         name="newSeverity"
-                        value={newSeverity}
+                        defaultValue={newSeverity}
                         onChange={(e) => setNewSeverity(e.target.value)}
                         placeholder="S (1-10)"
                       />
@@ -613,7 +617,7 @@ const IssuePanelApp = () => {
                     <Box>
                       <Textfield
                         name="newOccurrence"
-                        value={newOccurrence}
+                        defaultValue={newOccurrence}
                         onChange={(e) => setNewOccurrence(e.target.value)}
                         placeholder="O (1-10)"
                       />
@@ -621,7 +625,7 @@ const IssuePanelApp = () => {
                     <Box>
                       <Textfield
                         name="newDetection"
-                        value={newDetection}
+                        defaultValue={newDetection}
                         onChange={(e) => setNewDetection(e.target.value)}
                         placeholder="D (1-10)"
                       />
