@@ -60,7 +60,7 @@ TraceVault auto-seeds a realistic **MedTech FDA 21 CFR Part 11** dataset on firs
 - **`MED-402` (Class II — BLE Telemetry AES-256-GCM Upgrade):** Starts **`IN_REVIEW`** (4/6 gates passed; ready for 1 independent Regulatory e-signature).
 - **`MED-403` (Class III — Battery ADC Calibration v2.1):** Starts **`CLEARED`** (6/6 gates passed with 2 independent SHA-256 hash-chained signatures).
 
-### Live Tests to Try (`v3.0` — Forge Production `2.10.0`, `Runs on Atlassian`, `26/26` Tests PASS)
+### Live Tests to Try (`v3.0` — Forge Production `2.13.0`, `Runs on Atlassian`, `38/38` Tests PASS, 10-Round Red-Team Hardened)
 1. **4-Tab Executive Command Center (`Jira → Apps → TraceVault Command Center`):**
    - **Tab 1 (`Release Readiness Matrix`):** Switch across **MedTech (FDA)**, **Aerospace (DO-178C)**, and **FinTech (SOX/PCI)** regulation packs or click **Provision Live Jira Tickets** → creates **3 real Jira issues** wired to live `avi:jira:updated:issue` Stale-SOP & 21 CFR 11.70 Snapshot Drift detection; inspect per-ticket `ProgressBar`, click **Test Lock** or **Audit Packet**.
    - **Tab 2 (`FDA 483 Stress Lab`):** Click **Execute 6-Vector Drill Now** → executes 6 non-destructive adversarial regulatory attacks live in memory (SoD self-approval, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 tamper, unauthorized Jira workflow release bypass, and 21 CFR 11.70 post-sign snapshot mutation) and proves **6/6 BLOCKED**.
