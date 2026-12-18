@@ -121,6 +121,7 @@ export async function provisionLiveJiraDemoIssues(
 
     for (const item of templates) {
       const tpl = demo.changes[item.templateKey];
+      const provisionedDescription = `${tpl.description} (Provisioned by TraceVault [${packMeta.label}]. Edit this issue to watch real-time 21 CFR Part 11 Stale-SOP Drift & Snapshot Signature Invalidation trigger automatically.)`;
       const createRes = await api.asUser().requestJira(route`/rest/api/3/issue`, {
         method: 'POST',
         headers: {
@@ -142,7 +143,7 @@ export async function provisionLiveJiraDemoIssues(
                   content: [
                     {
                       type: 'text',
-                      text: `${tpl.description} (Provisioned by TraceVault [${packMeta.label}]. Edit this issue to watch real-time 21 CFR Part 11 Stale-SOP Drift & Snapshot Signature Invalidation trigger automatically.)`,
+                      text: provisionedDescription,
                     },
                   ],
                 },
@@ -189,6 +190,7 @@ export async function provisionLiveJiraDemoIssues(
         ...tpl,
         issueKey: liveKey,
         summary: createdSummary,
+        description: provisionedDescription,
         authorId:
           item.initialVerdict === 'BLOCKED' && currentUserAccountId
             ? currentUserAccountId

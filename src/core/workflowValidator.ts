@@ -19,6 +19,11 @@ const RELEASE_TRANSITION_KEYWORDS = [
   'approve',
   'ship',
   'complete',
+  'resolved',
+  'finish',
+  'live',
+  'publish',
+  'merge',
 ];
 
 export function isReleaseGatedTransition(
