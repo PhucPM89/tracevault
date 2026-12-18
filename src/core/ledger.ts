@@ -32,6 +32,58 @@ export function sha256Hex(input: string): string {
   return createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
+export const VALID_SIGNER_ROLES: ReadonlySet<SignerRole> = new Set<SignerRole>([
+  'AUTHOR',
+  'QA_LEAD',
+  'REGULATORY_AFFAIRS',
+  'CLINICAL_SAFETY',
+  'SECURITY_OFFICER',
+  'RELEASE_MANAGER',
+]);
+
+export function parseValidatedSignerRole(raw: unknown): SignerRole | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim() as SignerRole;
+  return VALID_SIGNER_ROLES.has(trimmed) ? trimmed : null;
+}
+
+/**
+ * Recursively extracts deterministic plain text from either a plain string or an
+ * Atlassian Document Format (ADF) JSON object returned by Jira Cloud v3 REST API & triggers.
+ */
+export function extractJiraDescriptionText(desc: unknown): string | undefined {
+  if (typeof desc === 'string') {
+    return desc;
+  }
+  if (!desc || typeof desc !== 'object') {
+    return undefined;
+  }
+  const parts: string[] = [];
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (typeof obj.text === 'string' && obj.text.length > 0) {
+      parts.push(obj.text);
+    }
+    if (obj.type === 'hardBreak') {
+      parts.push('\n');
+    }
+    if (Array.isArray(obj.content)) {
+      walk(obj.content);
+      if (obj.type === 'paragraph' || obj.type === 'heading' || obj.type === 'listItem') {
+        parts.push('\n');
+      }
+    }
+  };
+  walk(desc);
+  const joined = parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+  return joined.length > 0 ? joined : undefined;
+}
+
 export function resolveAuthorizedSignerId(
   change: Pick<ChangeRecord, 'isDemoRecord'>,
   authenticatedAccountId: string,

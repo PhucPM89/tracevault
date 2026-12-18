@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { extractJiraDescriptionText } from '../core/ledger';
 import type {
   BlastRadiusReport,
   ChangeRecord,
@@ -330,9 +331,9 @@ export async function hydrateChangeFromAtlassian(
     issueKey: key,
     summary: fields?.summary ?? existingRecord?.summary ?? `Regulated Change ${key}`,
     description:
-      typeof fields?.description === 'string'
-        ? fields.description
-        : existingRecord?.description ?? 'Tracked via TraceVault Regulatory Change-Control.',
+      extractJiraDescriptionText(fields?.description) ??
+      existingRecord?.description ??
+      'Tracked via TraceVault Regulatory Change-Control.',
     riskClass:
       existingRecord?.riskClass ??
       inferRiskClass(fields?.labels, fields?.priority?.name),

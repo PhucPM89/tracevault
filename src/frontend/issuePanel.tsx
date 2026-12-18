@@ -157,9 +157,13 @@ const IssuePanelApp = () => {
   const handleSign = async (testSelfApproval = false) => {
     if (!data) return;
     const isSelf = testSelfApproval || signerRole === 'AUTHOR';
-    const effectiveSignerId = isSelf
-      ? data.change.authorId
-      : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    // On live Jira issues (!isDemoRecord), always bind to the real Forge-authenticated user
+    // accountId so legitimate reviewers are never rejected by TV-CRIT-1 anti-spoofing!
+    const effectiveSignerId = !data.change.isDemoRecord
+      ? data.currentUserAccountId
+      : isSelf
+        ? data.change.authorId
+        : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     const effectiveSignerName = isSelf ? data.change.authorName : signerName;
 
     await runAction(

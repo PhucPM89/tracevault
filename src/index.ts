@@ -12,6 +12,8 @@ import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
 import { INDUSTRY_PACKS, type IndustryPackId } from './core/industryPacks';
 import {
+  extractJiraDescriptionText,
+  parseValidatedSignerRole,
   resolveAuthorizedSignerId,
   simulateTamperDetection,
   verifyLedgerChain,
@@ -161,8 +163,24 @@ resolver.define('seedDemo', async (req) => {
 
 resolver.define('markSopReviewed', async (req) => {
   const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, sopId: '' };
+  }
+  // Enforce Separation of Duties on live Jira tickets: author cannot self-review SOPs.
+  if (!existing.isDemoRecord && ctxUser.accountId === existing.authorId) {
+    return {
+      ok: false,
+      error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-review controlled SOPs on live ticket ${issueKey}.`,
+      issueKey,
+      sopId: String(req.payload?.sopId ?? ''),
+    };
+  }
   const sopId = String(req.payload?.sopId ?? '');
-  const reviewerName = String(req.payload?.reviewerName ?? 'Elena Rostova (Regulatory Affairs)');
+  const reviewerName = existing.isDemoRecord
+    ? String(req.payload?.reviewerName ?? 'Elena Rostova (Regulatory Affairs)')
+    : `Atlassian User (${ctxUser.accountId})`;
   const updated = await markSopReviewed(issueKey, sopId, reviewerName);
   return { ok: Boolean(updated), issueKey, sopId };
 });
@@ -180,6 +198,20 @@ resolver.define('mitigateRisk', async (req) => {
 
 resolver.define('verifyQa', async (req) => {
   const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, qaId: '' };
+  }
+  // Enforce Separation of Duties on live Jira tickets: author cannot self-verify QA evidence.
+  if (!existing.isDemoRecord && ctxUser.accountId === existing.authorId) {
+    return {
+      ok: false,
+      error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-verify QA evidence on live ticket ${issueKey}.`,
+      issueKey,
+      qaId: String(req.payload?.qaId ?? ''),
+    };
+  }
   const qaId = String(req.payload?.qaId ?? '');
   const updated = await verifyQaArtifact(issueKey, qaId);
   return { ok: Boolean(updated), issueKey, qaId };
@@ -235,7 +267,14 @@ resolver.define('signChange', async (req) => {
     typeof req.payload?.signerName === 'string' && req.payload.signerName.trim()
       ? req.payload.signerName.trim()
       : 'Independent Reviewer';
-  const signerRole = (req.payload?.signerRole as SignerRole) ?? 'QA_LEAD';
+  const validatedRole = parseValidatedSignerRole(req.payload?.signerRole ?? 'QA_LEAD');
+  if (!validatedRole) {
+    return {
+      ok: false as const,
+      error: `Invalid signerRole "${String(req.payload?.signerRole)}": must be one of AUTHOR, QA_LEAD, REGULATORY_AFFAIRS, CLINICAL_SAFETY, SECURITY_OFFICER, RELEASE_MANAGER.`,
+    };
+  }
+  const signerRole: SignerRole = validatedRole;
   const meaning =
     typeof req.payload?.meaning === 'string' && req.payload.meaning.trim()
       ? req.payload.meaning.trim()
@@ -375,10 +414,7 @@ export const validateReleaseTransition = async (event: {
     toStatusName: event?.transition?.to?.name,
     labels: event?.issue?.fields?.labels ?? [],
     liveSummary: event?.issue?.fields?.summary,
-    liveDescription:
-      typeof event?.issue?.fields?.description === 'string'
-        ? event.issue.fields.description
-        : undefined,
+    liveDescription: extractJiraDescriptionText(event?.issue?.fields?.description),
     liveUpdatedAt: event?.issue?.fields?.updated,
     changes,
     ledger,
@@ -403,9 +439,7 @@ export const onIssueUpdated = async (event: {
     ...existing,
     summary: event.issue?.fields?.summary ?? existing.summary,
     description:
-      typeof event.issue?.fields?.description === 'string'
-        ? event.issue.fields.description
-        : existing.description,
+      extractJiraDescriptionText(event.issue?.fields?.description) ?? existing.description,
     lastModifiedAt: event.issue?.fields?.updated ?? new Date().toISOString(),
   });
   const afterReport = evaluateCompliance(updated, ledger);

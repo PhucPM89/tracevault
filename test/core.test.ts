@@ -21,7 +21,9 @@ import {
   appendSignatureBlock,
   canonicalSerialize,
   computeChangeSnapshotHash,
+  extractJiraDescriptionText,
   GENESIS_HASH,
+  parseValidatedSignerRole,
   resolveAuthorizedSignerId,
   simulateTamperDetection,
   verifyLedgerChain,
@@ -546,4 +548,39 @@ test('TV-HIGH-1: Workflow Validator closes async trigger race window via live Ji
     ledger,
   });
   assert.equal(descRaceBlocked.result, false);
+});
+
+test('TV-R3-CRIT-1: extractJiraDescriptionText parses real Jira Cloud v3 ADF JSON & invalidates CLEARED snapshot on description-only edit', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const adfDoc = {
+    type: 'doc',
+    version: 1,
+    content: [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'Updated bolus cap from 0.5U to 50U without QA sign-off.' }],
+      },
+    ],
+  };
+  const extracted = extractJiraDescriptionText(adfDoc);
+  assert.equal(extracted, 'Updated bolus cap from 0.5U to 50U without QA sign-off.');
+
+  const blocked = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    liveDescription: extracted,
+    changes,
+    ledger,
+  });
+  assert.equal(blocked.result, false);
+  assert.match(blocked.errorMessage ?? '', /BLOCKED MED-403/);
+});
+
+test('TV-R3-CRIT-2: parseValidatedSignerRole blocks bogus enum injection while permitting valid regulatory roles', () => {
+  assert.equal(parseValidatedSignerRole('QA_LEAD'), 'QA_LEAD');
+  assert.equal(parseValidatedSignerRole('REGULATORY_AFFAIRS'), 'REGULATORY_AFFAIRS');
+  assert.equal(parseValidatedSignerRole('BOGUS_FAKE_ROLE'), null);
+  assert.equal(parseValidatedSignerRole(''), null);
+  assert.equal(parseValidatedSignerRole(12345), null);
 });
