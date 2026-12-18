@@ -23,7 +23,12 @@ export function computeBlastRadius(
 ): BlastRadiusReport {
   const changeTs = parseTs(change.lastModifiedAt);
 
-  const staleSops = change.sops.filter((s) => parseTs(s.lastReviewedAt) < changeTs);
+  const isSopStale = (iso: string) => {
+    const t = parseTs(iso);
+    return changeTs <= 0 || t <= 0 || t < changeTs;
+  };
+
+  const staleSops = change.sops.filter((s) => isSopStale(s.lastReviewedAt));
   const highRpnRisks = change.fmeaRisks.filter((r) => computeRpn(r) >= FMEA_RPN_THRESHOLD);
   const unmitigatedHighRpn = highRpnRisks.filter((r) => !r.mitigated || !r.mitigationControl.trim());
   const hiddenDownstreamOwners = change.stakeholders.filter((s) => s.hopDistance >= 2);
@@ -53,7 +58,7 @@ export function computeBlastRadius(
   ];
 
   for (const sop of change.sops) {
-    const isStale = parseTs(sop.lastReviewedAt) < changeTs;
+    const isStale = isSopStale(sop.lastReviewedAt);
     nodes.push({
       id: sop.id,
       label: `${sop.title} (v${sop.version})`,

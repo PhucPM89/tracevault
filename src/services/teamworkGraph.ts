@@ -286,14 +286,14 @@ export async function hydrateChangeFromAtlassian(
 
   const fields = liveJira?.fields;
   const authorId =
+    existingRecord?.authorId ??
     fields?.creator?.accountId ??
     fields?.reporter?.accountId ??
-    existingRecord?.authorId ??
     'unknown-author';
   const authorName =
+    existingRecord?.authorName ??
     fields?.creator?.displayName ??
     fields?.reporter?.displayName ??
-    existingRecord?.authorName ??
     'Jira Issue Author';
 
   const mergedSops = dedupeById([

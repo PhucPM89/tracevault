@@ -60,7 +60,9 @@ export function buildAuditorEvidencePacket(params: {
     '|---|---|---|---|---|',
     ...(change.sops.length > 0
       ? change.sops.map((s) => {
-          const fresh = Date.parse(s.lastReviewedAt) >= Date.parse(change.lastModifiedAt);
+          const sopTs = Date.parse(s.lastReviewedAt);
+          const chTs = Date.parse(change.lastModifiedAt);
+          const fresh = !Number.isNaN(sopTs) && !Number.isNaN(chTs) && sopTs >= chTs;
           return `| ${s.id} | ${s.title} | v${s.version} | ${s.lastReviewedAt} | ${fresh ? 'CURRENT' : 'STALE DRIFT'} |`;
         })
       : ['| — | No Confluence SOP linked | — | — | BLOCKER |']),
