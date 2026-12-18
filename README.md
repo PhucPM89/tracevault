@@ -31,7 +31,7 @@ flowchart LR
     Trigger["Jira Issue Updated Trigger (Live SOP Drift)"] --> Storage["Forge KVS Storage"]
     Resolver --> Core
     Actions --> Core
-    Core --> G1G6["6 Regulatory Gates (G1-G6) + 5-Vector FDA 483 Drill"]
+    Core --> G1G6["6 Regulatory Gates (G1-G6) + 6-Vector FDA 483 Drill"]
     Core --> Blast["Multi-Hop Blast-Radius Scorer"]
     Core --> Chain["SHA-256 Hash-Chained E-Signature Ledger"]
     Resolver --> Graph["Teamwork Graph + Jira/Confluence REST"]
@@ -71,7 +71,7 @@ TraceVault auto-seeds a realistic **MedTech FDA 21 CFR Part 11** dataset on firs
    - Click **Test Release Lock (Workflow Validator)** → watch Jira's hard release lock reject `MED-401`, then remediate G1–G6 and watch it unlock!
    - Click **Test Author Self-Approval (Should Block)** → deterministic SoD guard rejects self-signing immediately.
 3. **Rovo Agent & Atlassian MCP (`skill.md`):**
-   - Ask **TraceVault Regulatory Auditor**: *"Is MED-401 safe to release to production?"* or *"Run the 5-vector FDA 483 adversarial inspection drill"*.
+   - Ask **TraceVault Regulatory Auditor**: *"Is MED-401 safe to release to production?"* or *"Run the 6-vector FDA 483 adversarial inspection drill"*.
    - Connect any MCP-compatible IDE/agent using [`skill.md`](./skill.md) to invoke `check-change-compliance`, `get-blast-radius`, `verify-audit-chain`, `create-signoff-plan`, and `run-fda-inspection-drill`.
 
 ---

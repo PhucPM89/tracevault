@@ -24,7 +24,7 @@ export interface FdaInspectionReport {
 }
 
 /**
- * Runs a non-destructive 5-vector FDA 483 / ISO 13485 adversarial inspection drill
+ * Runs a non-destructive 6-vector FDA 483 / ISO 13485 adversarial inspection drill
  * entirely in memory (zero mutation to persisted KVS records) to prove every control
  * fails closed against real-world regulatory bypass attacks.
  */

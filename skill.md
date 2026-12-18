@@ -1,7 +1,7 @@
 ---
 name: tracevault-regulatory-gate
 description: Pre-flight FDA 21 CFR Part 11 / ISO 13485 / SOC2 change-control verification, Teamwork Graph blast-radius discovery, and SHA-256 electronic signature audit chain checks via Atlassian MCP (`rovo:mcp`).
-version: 1.0.0
+version: 2.9.0
 mcp_server: tracevault-mcp-server
 app_tag: trcvault
 ---
@@ -38,10 +38,10 @@ Activate automatically whenever a developer, QA engineer, or release manager ask
    - Returns a prioritized, deterministic remediation checklist identifying exact stale SOPs, unmitigated high-RPN risks, and eligible independent signers.
 
 5. **`run-fda-inspection-drill`** (`GET`, no required input)
-   - Runs a non-destructive 5-vector FDA 483 / ISO 13485 adversarial attack simulation (author self-approval bypass, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 ledger tamper, and unauthorized Jira workflow release bypass) and returns deterministic proof of enforcement.
+   - Runs a non-destructive 6-vector FDA 483 / ISO 13485 adversarial attack simulation (author self-approval bypass, post-approval SOP drift, unmitigated RPN=180 hazard, 1-byte SHA-256 ledger tamper, unauthorized Jira workflow release bypass, and 21 CFR 11.70 post-sign snapshot mutation) and returns deterministic proof of enforcement.
 
 ## Recommended Pre-Merge Agent Workflow
 1. Call `check-change-compliance({ issueKey })`.
-2. If `releaseDecision === "BLOCKED"`, call `get-blast-radius({ issueKey })` and `create-signoff-plan({ issueKey })`.
+2. If `verdict === "BLOCKED"` (or `verdict !== "CLEARED"`), call `get-blast-radius({ issueKey })` and `create-signoff-plan({ issueKey })`.
 3. Present a structured release gate verdict citing exact failing Gate IDs (`G1`–`G6`), affected SOPs, and required independent signers. **Never recommend merging or releasing while any mandatory gate is `FAIL`.**
 4. Before final release promotion, call `verify-audit-chain({})` and confirm `intact === true`.
