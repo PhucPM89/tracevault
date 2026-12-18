@@ -263,7 +263,9 @@ const IssuePanelApp = () => {
   }));
 
   const sopRows = change.sops.map((sop) => {
-    const isFresh = Date.parse(sop.lastReviewedAt) >= Date.parse(change.lastModifiedAt);
+    const sopTs = Date.parse(sop.lastReviewedAt);
+    const chTs = Date.parse(change.lastModifiedAt);
+    const isFresh = !Number.isNaN(sopTs) && !Number.isNaN(chTs) && sopTs >= chTs;
     return {
       key: sop.id,
       cells: [
@@ -669,11 +671,19 @@ const IssuePanelApp = () => {
               {issueSignatures.length > 0 && (
                 <Stack space="space.100">
                   <Heading as="h4">Cryptographic Signature Blocks for {change.issueKey}</Heading>
-                  {issueSignatures.map((sig) => (
+                  {issueSignatures.map((sig) => {
+                    const isRevoked = sig.changeSnapshotHash !== compliance.currentSnapshotHash;
+                    const isRejected = sig.decision === 'REJECTED';
+                    return (
                     <Box key={sig.blockHash} xcss={cardStyle}>
                       <Stack space="space.050">
                         <Inline space="space.100" alignBlock="center">
-                          <Lozenge appearance="success">BLOCK #{sig.index}</Lozenge>
+                          <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>
+                            BLOCK #{sig.index}
+                          </Lozenge>
+                          <Lozenge appearance={isRevoked ? 'removed' : isRejected ? 'removed' : 'success'}>
+                            {isRevoked ? 'REVOKED (Snapshot Drift)' : isRejected ? 'REJECTED' : 'VALID (Bound)'}
+                          </Lozenge>
                           <Text weight="semibold">
                             {sig.signerName} ({sig.signerRole}) — {sig.decision}
                           </Text>
@@ -685,7 +695,8 @@ const IssuePanelApp = () => {
                         <Text>Prev Hash: {sig.prevHash}</Text>
                       </Stack>
                     </Box>
-                  ))}
+                    );
+                  })}
                 </Stack>
               )}
 
