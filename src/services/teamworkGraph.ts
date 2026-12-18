@@ -268,6 +268,23 @@ export async function hydrateChangeFromAtlassian(
     // Demo keys (MED-401..403) or offline unit tests won't exist on every Jira site.
   }
 
+  const fetchConfluenceWithFallback = async (
+    targetRoute: ReturnType<typeof route>
+  ): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> } | null> => {
+    try {
+      const userRes = await api.asUser().requestConfluence(targetRoute);
+      if (userRes.ok) return userRes;
+      if (userRes.status !== 401 && userRes.status !== 403) return userRes;
+    } catch {
+      // Fallback to asApp() in background / non-user Rovo/MCP contexts
+    }
+    try {
+      return await api.asApp().requestConfluence(targetRoute);
+    } catch {
+      return null;
+    }
+  };
+
   // Enrich Confluence pages linked via Jira Remote Links
   const liveSops: LinkedSop[] = [];
   for (const link of remoteLinks) {
@@ -275,10 +292,8 @@ export async function hydrateChangeFromAtlassian(
     const pageId = extractConfluencePageId(url);
     if (!pageId) continue;
     try {
-      const pageRes = await api
-        .asUser()
-        .requestConfluence(route`/wiki/api/v2/pages/${pageId}`);
-      if (pageRes.ok) {
+      const pageRes = await fetchConfluenceWithFallback(route`/wiki/api/v2/pages/${pageId}`);
+      if (pageRes?.ok) {
         const page = (await pageRes.json()) as {
           id?: string;
           title?: string;
@@ -374,10 +389,11 @@ export async function hydrateChangeFromAtlassian(
       : linkedQa;
 
   const nextSummary = fields?.summary ?? existingRecord?.summary ?? `Regulated Change ${key}`;
+  const extractedDesc = extractJiraDescriptionText(fields?.description);
   const nextDescription =
-    extractJiraDescriptionText(fields?.description) ??
-    existingRecord?.description ??
-    'Tracked via TraceVault Regulatory Change-Control.';
+    extractedDesc !== undefined
+      ? extractedDesc
+      : existingRecord?.description ?? 'Tracked via TraceVault Regulatory Change-Control.';
   const nextComponent =
     fields?.components?.[0]?.name ?? existingRecord?.component ?? 'regulated-core';
 

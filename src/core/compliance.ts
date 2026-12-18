@@ -54,10 +54,16 @@ export function evaluateCompliance(
   );
 
   // --- G1: Separation of Duties & Cryptographic Snapshot-Bound Sign-Off (21 CFR 11.10(g) / 11.70) ---
-  const selfApprovals = approvedSigs.filter((s) => s.signerId === change.authorId);
+  const selfApprovals = approvedSigs.filter(
+    (s) => s.signerId === change.authorId || s.signerRole === 'AUTHOR'
+  );
   const distinctIndependentSigners = new Map<string, ESignatureBlock>();
   for (const sig of freshApprovedSigs) {
-    if (sig.signerId !== change.authorId && !distinctIndependentSigners.has(sig.signerId)) {
+    if (
+      sig.signerId !== change.authorId &&
+      sig.signerRole !== 'AUTHOR' &&
+      !distinctIndependentSigners.has(sig.signerId)
+    ) {
       distinctIndependentSigners.set(sig.signerId, sig);
     }
   }
@@ -411,7 +417,13 @@ export function buildSignoffPlan(
     }
   }
 
-  const remainingSigners = Math.max(0, report.requiredIndependentSigners - report.validIndependentSigners);
+  const distinctRolesNeeded =
+    change.riskClass === 'Class III' ? Math.max(0, 2 - signedRoles.size) : 0;
+  const remainingSigners = Math.max(
+    0,
+    report.requiredIndependentSigners - report.validIndependentSigners,
+    distinctRolesNeeded
+  );
   for (let i = 0; i < remainingSigners; i++) {
     const nextRole = eligibleNextSigners[i]?.role ?? 'REGULATORY_AFFAIRS';
     steps.push({

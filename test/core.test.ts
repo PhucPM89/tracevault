@@ -854,3 +854,107 @@ test('RT-20: buildAuditorEvidencePacket escapes pipe and newline characters to p
   assert.ok(packet.markdown.includes('Bolus \\| Limit Injected Row'));
   assert.ok(packet.markdown.includes('Pipe \\| Hazard Line2'));
 });
+
+test('R9-H2: AUTHOR signerRole is strictly blocked from approving release even with a non-author accountId', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med402 = structuredClone(changes['MED-402']);
+  const attempt = appendSignatureBlock(ledger, {
+    change: med402,
+    signerId: 'usr-other-reviewer',
+    signerName: 'Reviewer Claiming Author',
+    signerRole: 'AUTHOR',
+    meaning: 'Author approval attempt',
+    decision: 'APPROVED',
+    rationale: 'Testing role-based SoD guard',
+  });
+  assert.equal(attempt.ok, false);
+  assert.match(attempt.error ?? '', /Separation-of-Duties violation/i);
+});
+
+test('R9-H3: Clearing a Jira description (null or empty ADF) returns empty string and triggers 21 CFR 11.70 drift', () => {
+  assert.equal(extractJiraDescriptionText(undefined), undefined);
+  assert.equal(extractJiraDescriptionText(null), '');
+  assert.equal(extractJiraDescriptionText({ type: 'doc', version: 1, content: [] }), '');
+
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med403 = structuredClone(changes['MED-403']);
+  assert.equal(evaluateCompliance(med403, ledger).verdict, 'CLEARED');
+  const clearedDesc = extractJiraDescriptionText(null)!;
+  med403.description = clearedDesc;
+  const after = evaluateCompliance(med403, ledger);
+  assert.equal(after.verdict, 'BLOCKED');
+  assert.equal(after.staleSignatureCount, 2);
+});
+
+test('R9-H5: applyNewLinkedSop and applyNewFmeaRisk clamp lastModifiedAt monotonically against older wall clocks', () => {
+  const { changes } = buildMedTechDemoDataset();
+  const med401 = structuredClone(changes['MED-401']);
+  med401.lastModifiedAt = '2026-12-20T12:00:00.000Z';
+  const sopBuilt = validateAndBuildLinkedSop(
+    med401.sops,
+    { title: 'SOP Future Clock Skew Test' },
+    med401.lastModifiedAt
+  );
+  assert.equal(sopBuilt.ok, true);
+  if (!sopBuilt.ok) return;
+
+  // Simulate wall clock 2 days earlier than change.lastModifiedAt
+  const updated = applyNewLinkedSop(med401, sopBuilt.sop, '2026-12-18T10:00:00.000Z');
+  assert.equal(updated.lastModifiedAt, '2026-12-20T12:00:00.000Z');
+  assert.ok(Date.parse(sopBuilt.sop.lastReviewedAt) < Date.parse(updated.lastModifiedAt));
+});
+
+test('R9-M1: evaluateWorkflowTransition overlays liveComponent and catches silent component drift', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const lock = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    liveComponent: 'unapproved-subsystem',
+    changes,
+    ledger,
+  });
+  assert.equal(lock.result, false);
+});
+
+test('R9-M2: buildSignoffPlan emits additional role sign-off step when 2 Class III signers share the same role', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med401 = structuredClone(changes['MED-401']);
+  med401.sops[0].lastReviewedAt = '2026-12-05T00:00:00.000Z';
+  med401.fmeaRisks[0].mitigated = true;
+  med401.fmeaRisks[0].mitigationControl = 'Dual-ADC clamp verified';
+  med401.qaEvidence[1].status = 'Verified';
+  for (const s of med401.stakeholders) s.acknowledgedAt = '2026-12-05T00:00:00.000Z';
+
+  let chain = [...ledger];
+  const s1 = appendSignatureBlock(chain, {
+    change: med401,
+    signerId: 'usr-qa-1',
+    signerName: 'QA One',
+    signerRole: 'QA_LEAD',
+    meaning: 'QA Signoff 1',
+    decision: 'APPROVED',
+    rationale: 'Verified',
+  });
+  assert.equal(s1.ok, true);
+  chain = s1.ledger;
+
+  const s2 = appendSignatureBlock(chain, {
+    change: med401,
+    signerId: 'usr-qa-2',
+    signerName: 'QA Two',
+    signerRole: 'QA_LEAD',
+    meaning: 'QA Signoff 2',
+    decision: 'APPROVED',
+    rationale: 'Verified',
+  });
+  assert.equal(s2.ok, true);
+  chain = s2.ledger;
+
+  const report = evaluateCompliance(med401, chain);
+  assert.equal(report.verdict, 'IN_REVIEW');
+  assert.equal(report.gates.find((g) => g.gateId === 'G1')?.status, 'FAIL');
+  const plan = buildSignoffPlan(med401, report, chain);
+  assert.equal(plan.readyToRelease, false);
+  assert.ok(plan.steps.some((st) => st.gateId === 'G1' && st.ownerRole !== 'QA_LEAD'));
+});

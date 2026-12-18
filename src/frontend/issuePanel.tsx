@@ -130,12 +130,12 @@ const IssuePanelApp = () => {
     actionKey: string,
     resolverName: string,
     payload: Record<string, unknown>,
-    successMsg: string
+    successMsg: string | ((res: Record<string, unknown>) => string)
   ): Promise<boolean> => {
     setBusyAction(actionKey);
     setBanner(null);
     try {
-      const res = await invoke<{ ok?: boolean; error?: string }>(resolverName, {
+      const res = await invoke<{ ok?: boolean; error?: string; [k: string]: unknown }>(resolverName, {
         issueKey: data?.change.issueKey,
         ...payload,
       });
@@ -150,7 +150,7 @@ const IssuePanelApp = () => {
         setBanner({
           appearance: 'success',
           title: 'TraceVault Updated',
-          body: successMsg,
+          body: typeof successMsg === 'function' ? successMsg(res ?? {}) : successMsg,
         });
         await loadCompliance(data?.change.issueKey);
         return true;
@@ -170,16 +170,13 @@ const IssuePanelApp = () => {
   const handleSign = async (testSelfApproval = false) => {
     if (!data) return;
     const isSelf = testSelfApproval || signerRole === 'AUTHOR';
-    // When testing Author Self-Approval guard, ALWAYS submit the change's authorId so the backend
-    // Separation-of-Duties / Identity guard deterministically rejects it (never approves!).
-    // For normal live signing, bind strictly to the Forge-authenticated accountId.
-    const effectiveSignerId = testSelfApproval
+    // When testing Author Self-Approval (button OR AUTHOR role), ALWAYS submit authorId/AUTHOR
+    // so backend Separation-of-Duties / Identity guard deterministically blocks it.
+    const effectiveSignerId = isSelf
       ? data.change.authorId
       : !data.change.isDemoRecord
         ? data.currentUserAccountId
-        : isSelf
-          ? data.change.authorId
-          : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+        : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     const effectiveSignerName = isSelf ? data.change.authorName : signerName;
     const effectiveRole: SignerRole = testSelfApproval ? 'AUTHOR' : signerRole;
 
@@ -194,7 +191,11 @@ const IssuePanelApp = () => {
         decision: 'APPROVED',
         rationale,
       },
-      `Appended SHA-256 electronic signature block by ${effectiveSignerName} (${effectiveRole}).`
+      (res) => {
+        const recordedName =
+          (res.block as { signerName?: string } | undefined)?.signerName ?? effectiveSignerName;
+        return `Appended SHA-256 electronic signature block by ${recordedName} (${effectiveRole}).`;
+      }
     );
   };
 

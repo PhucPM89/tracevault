@@ -18,6 +18,7 @@ import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
 import { INDUSTRY_PACKS, type IndustryPackId } from './core/industryPacks';
 import {
+  computeChangeSnapshotHash,
   extractJiraDescriptionText,
   parseValidatedSignerRole,
   resolveAuthorizedSignerId,
@@ -185,16 +186,12 @@ resolver.define('getIssueCompliance', async (req) => {
     throw new Error(`Change record ${issueKey} was not found in TraceVault or Jira.`);
   }
 
-  // Only persist to KVS when real Jira data was found (never pollute KVS with phantom keys).
+  // Persist to KVS whenever real Jira/Confluence hydration changed the canonical snapshot hash or status.
   if (
     hydrated.liveJiraFound &&
     (!existing ||
-      hydrated.change.summary !== existing.summary ||
-      hydrated.change.description !== existing.description ||
-      hydrated.change.lastModifiedAt !== existing.lastModifiedAt ||
-      hydrated.change.jiraStatus !== existing.jiraStatus ||
-      hydrated.change.sops.length !== existing.sops.length ||
-      hydrated.change.stakeholders.length !== existing.stakeholders.length)
+      computeChangeSnapshotHash(hydrated.change) !== computeChangeSnapshotHash(existing) ||
+      hydrated.change.jiraStatus !== existing.jiraStatus)
   ) {
     await saveChange(hydrated.change);
   }
@@ -694,6 +691,7 @@ export const validateReleaseTransition = async (event: {
       labels?: string[];
       summary?: string;
       description?: unknown;
+      components?: Array<{ name?: string }>;
       updated?: string;
     };
   };
@@ -707,29 +705,40 @@ export const validateReleaseTransition = async (event: {
   let labels = event?.issue?.fields?.labels ?? [];
   let liveSummary = event?.issue?.fields?.summary;
   let liveDescription = extractJiraDescriptionText(event?.issue?.fields?.description);
+  let liveComponent = event?.issue?.fields?.components?.[0]?.name;
   let liveUpdatedAt = event?.issue?.fields?.updated;
   let toStatusName = event?.transition?.to?.name;
   let toStatusCategoryKey = event?.transition?.to?.statusCategory?.key;
 
-  // In real Jira Cloud, workflowValidator events omit issue.fields and often only pass transition.to.id.
-  // Fetch authoritative live fields via app context so regulated labels & post-sign edits NEVER bypass!
-  if (!event?.issue?.fields) {
+  // In real Jira Cloud, workflowValidator events omit issue.fields or send partial fields.
+  // Fetch authoritative live fields via app context whenever any regulated field is missing!
+  const missingLiveFields =
+    !event?.issue?.fields ||
+    event.issue.fields.labels === undefined ||
+    event.issue.fields.summary === undefined ||
+    event.issue.fields.description === undefined ||
+    event.issue.fields.components === undefined;
+
+  if (missingLiveFields) {
     try {
       const res = await api
         .asApp()
-        .requestJira(route`/rest/api/3/issue/${issueKey}?fields=labels,summary,description,updated`);
+        .requestJira(route`/rest/api/3/issue/${issueKey}?fields=labels,summary,description,components,updated`);
       if (res.ok) {
         const body = (await res.json()) as {
           fields?: {
             labels?: string[];
             summary?: string;
             description?: unknown;
+            components?: Array<{ name?: string }>;
             updated?: string;
           };
         };
         labels = body.fields?.labels ?? labels;
         liveSummary = body.fields?.summary ?? liveSummary;
-        liveDescription = extractJiraDescriptionText(body.fields?.description) ?? liveDescription;
+        const fetchedDesc = extractJiraDescriptionText(body.fields?.description);
+        if (fetchedDesc !== undefined) liveDescription = fetchedDesc;
+        liveComponent = body.fields?.components?.[0]?.name ?? liveComponent;
         liveUpdatedAt = body.fields?.updated ?? liveUpdatedAt;
       }
     } catch {
@@ -762,7 +771,8 @@ export const validateReleaseTransition = async (event: {
   const substantiveDrift =
     stored &&
     ((typeof liveSummary === 'string' && liveSummary.trim() !== '' && liveSummary !== stored.summary) ||
-      (typeof liveDescription === 'string' && liveDescription !== stored.description));
+      (typeof liveDescription === 'string' && liveDescription !== stored.description) ||
+      (typeof liveComponent === 'string' && liveComponent.trim() !== '' && liveComponent !== stored.component));
 
   return evaluateWorkflowTransition({
     issueKey,
@@ -772,6 +782,7 @@ export const validateReleaseTransition = async (event: {
     labels,
     liveSummary,
     liveDescription,
+    liveComponent,
     liveUpdatedAt: substantiveDrift ? liveUpdatedAt : undefined,
     changes,
     ledger,
@@ -804,8 +815,8 @@ export const onIssueUpdated = async (event: {
   const beforeReport = evaluateCompliance(existing, ledger);
 
   const nextSummary = event.issue?.fields?.summary ?? existing.summary;
-  const nextDescription =
-    extractJiraDescriptionText(event.issue?.fields?.description) ?? existing.description;
+  const extractedDesc = extractJiraDescriptionText(event.issue?.fields?.description);
+  const nextDescription = extractedDesc !== undefined ? extractedDesc : existing.description;
   const nextComponent = event.issue?.fields?.components?.[0]?.name ?? existing.component;
   const nextStatus = event.issue?.fields?.status?.name ?? existing.jiraStatus;
 

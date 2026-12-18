@@ -332,8 +332,14 @@ export async function recordSignature(params: {
       (latestMeta.totalBlocks === expectedPrevLength &&
         latestMeta.headHash === expectedPrevHead);
 
-    if (!metaMatches && attempt < 2) {
-      continue;
+    if (!metaMatches) {
+      if (attempt < 2) {
+        continue;
+      }
+      return {
+        ok: false as const,
+        error: 'Concurrent signature write conflict detected. Please retry signing.',
+      };
     }
 
     await saveLedger(outcome.ledger);
@@ -353,7 +359,10 @@ export async function recordSignature(params: {
 export async function markSopReviewed(issueKey: string, sopId: string, reviewerName: string) {
   const change = await getChange(issueKey);
   if (!change) return null;
-  const now = new Date().toISOString();
+  const changeTs = Date.parse(change.lastModifiedAt) || 0;
+  // Monotonic timestamp clamp: ensures SOP review is >= change.lastModifiedAt even under clock skew
+  // or future-dated demo datasets.
+  const now = new Date(Math.max(Date.now(), changeTs + 1_000)).toISOString();
   const updated: ChangeRecord = {
     ...change,
     sops: change.sops.map((s) =>

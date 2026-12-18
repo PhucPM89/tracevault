@@ -167,17 +167,21 @@ export function validateAndBuildLinkedSop(
 }
 
 export function applyNewFmeaRisk(change: ChangeRecord, risk: FmeaRisk, nowIso = new Date().toISOString()): ChangeRecord {
+  const prevTs = Date.parse(change.lastModifiedAt) || 0;
+  const candidateTs = Date.parse(toIsoUtc(nowIso)) || Date.now();
   return {
     ...change,
-    lastModifiedAt: toIsoUtc(nowIso),
+    lastModifiedAt: new Date(Math.max(candidateTs, prevTs)).toISOString(),
     fmeaRisks: [...change.fmeaRisks, risk],
   };
 }
 
 export function applyNewLinkedSop(change: ChangeRecord, sop: LinkedSop, nowIso = new Date().toISOString()): ChangeRecord {
+  const prevTs = Date.parse(change.lastModifiedAt) || 0;
+  const candidateTs = Date.parse(toIsoUtc(nowIso)) || Date.now();
   return {
     ...change,
-    lastModifiedAt: toIsoUtc(nowIso),
+    lastModifiedAt: new Date(Math.max(candidateTs, prevTs)).toISOString(),
     sops: [...change.sops, sop],
   };
 }

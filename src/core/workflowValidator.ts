@@ -49,6 +49,7 @@ export function evaluateWorkflowTransition(params: {
   labels?: string[];
   liveSummary?: string;
   liveDescription?: string;
+  liveComponent?: string;
   liveUpdatedAt?: string;
   changes: Record<string, ChangeRecord>;
   ledger: ESignatureBlock[];
@@ -100,6 +101,10 @@ export function evaluateWorkflowTransition(params: {
         : record.summary,
     description:
       typeof params.liveDescription === 'string' ? params.liveDescription : record.description,
+    component:
+      typeof params.liveComponent === 'string' && params.liveComponent.trim()
+        ? params.liveComponent
+        : record.component,
     lastModifiedAt:
       normalizedLiveUpdated &&
       (Date.parse(normalizedLiveUpdated) || 0) > (Date.parse(record.lastModifiedAt) || 0)

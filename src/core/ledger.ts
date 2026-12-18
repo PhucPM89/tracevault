@@ -52,10 +52,16 @@ export function parseValidatedSignerRole(raw: unknown): SignerRole | null {
  * Atlassian Document Format (ADF) JSON object returned by Jira Cloud v3 REST API & triggers.
  */
 export function extractJiraDescriptionText(desc: unknown): string | undefined {
+  if (desc === undefined) {
+    return undefined;
+  }
+  if (desc === null) {
+    return '';
+  }
   if (typeof desc === 'string') {
     return desc;
   }
-  if (!desc || typeof desc !== 'object') {
+  if (typeof desc !== 'object') {
     return undefined;
   }
   const parts: string[] = [];
@@ -80,8 +86,7 @@ export function extractJiraDescriptionText(desc: unknown): string | undefined {
     }
   };
   walk(desc);
-  const joined = parts.join('').replace(/\n{3,}/g, '\n\n').trim();
-  return joined.length > 0 ? joined : undefined;
+  return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function resolveAuthorizedSignerId(
@@ -189,11 +194,14 @@ export function appendSignatureBlock(
     };
   }
 
-  // Hard Separation-of-Duties guard: author cannot self-approve their own change.
-  if (input.decision === 'APPROVED' && input.signerId === input.change.authorId) {
+  // Hard Separation-of-Duties guard: author (by accountId OR AUTHOR role) cannot approve release.
+  if (
+    input.decision === 'APPROVED' &&
+    (input.signerId === input.change.authorId || input.signerRole === 'AUTHOR')
+  ) {
     return {
       ok: false,
-      error: `21 CFR Part 11 Separation-of-Duties violation: author "${input.signerName}" (${input.signerId}) cannot self-approve ${input.change.issueKey}.`,
+      error: `21 CFR Part 11 Separation-of-Duties violation: author "${input.signerName}" (${input.signerId}, role=${input.signerRole}) cannot self-approve ${input.change.issueKey}.`,
       ledger: existingLedger,
     };
   }
