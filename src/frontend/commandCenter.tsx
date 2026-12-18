@@ -11,6 +11,7 @@ import ForgeReconciler, {
   Lozenge,
   ProgressBar,
   SectionMessage,
+  Select,
   Spinner,
   Stack,
   Tab,
@@ -117,7 +118,7 @@ version: 3.0.0
 ---
 # Pre-Merge Agent Workflow (Claude Code / Cursor / Rovo)
 1. Call check-change-compliance({ issueKey })
-2. If verdict === "BLOCKED", call get-blast-radius({ issueKey }) & create-signoff-plan({ issueKey })
+2. If verdict !== "CLEARED", call get-blast-radius({ issueKey }) & create-signoff-plan({ issueKey })
 3. Before release promotion, call verify-audit-chain({}) and confirm intact === true`;
 
 const kpiCard = xcss({
@@ -149,6 +150,30 @@ const blastAppearance = (t: BlastTier) =>
       : t === 'MODERATE'
         ? ('inprogress' as const)
         : ('success' as const);
+
+const formatBlockBinding = (block: ESignatureBlock, currentSnap?: string) => {
+  const isRevoked = Boolean(currentSnap && block.changeSnapshotHash !== currentSnap);
+  const isRejected = block.decision === 'REJECTED';
+  if (isRejected) {
+    return {
+      label: isRevoked ? 'REJECTED (Prior Rev)' : 'REJECTED',
+      appearance: 'removed' as const,
+      isBad: true,
+    };
+  }
+  if (isRevoked) {
+    return {
+      label: 'REVOKED (Drift)',
+      appearance: 'removed' as const,
+      isBad: true,
+    };
+  }
+  return {
+    label: 'VALID',
+    appearance: 'success' as const,
+    isBad: false,
+  };
+};
 
 const CommandCenterApp = () => {
   const [data, setData] = useState<DashboardPayload | null>(null);
@@ -214,6 +239,12 @@ const CommandCenterApp = () => {
       });
       setPacketMarkdown(null);
       await loadDashboard();
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Failed to load regulation pack',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusy(false);
     }
@@ -229,6 +260,12 @@ const CommandCenterApp = () => {
         body: `${res.reason} Head hash: ${res.headHash.slice(0, 24)}...`,
       });
       await loadDashboard();
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Chain verification error',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusy(false);
     }
@@ -250,6 +287,12 @@ const CommandCenterApp = () => {
           ? `Injected 1 unauthorized edit into block #${res.targetIndex} (${res.tamperedField}) in memory → Verifier returned intact=${String(res.verification.intact)}: ${res.verification.reason}`
           : 'Ledger has 0 blocks; load a regulation pack first to simulate tamper detection.',
       });
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Tamper simulation error',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusy(false);
     }
@@ -258,10 +301,11 @@ const CommandCenterApp = () => {
   const handleExportPacket = async (issueKey: string) => {
     setBusy(true);
     try {
-      const res = await invoke<{ ok: boolean; packet?: { packetId: string; markdown: string } }>(
-        'exportEvidencePacket',
-        { issueKey }
-      );
+      const res = await invoke<{
+        ok: boolean;
+        error?: string;
+        packet?: { packetId: string; markdown: string };
+      }>('exportEvidencePacket', { issueKey });
       if (res.ok && res.packet) {
         setPacketMarkdown(res.packet.markdown);
         setStatusMessage({
@@ -269,7 +313,19 @@ const CommandCenterApp = () => {
           title: `Exported ${res.packet.packetId}`,
           body: `Inspection-ready FDA 21 CFR Part 11 / ISO 13485 evidence dossier compiled for ${issueKey}.`,
         });
+      } else {
+        setStatusMessage({
+          appearance: 'error',
+          title: `Evidence Packet Export Failed (${issueKey})`,
+          body: res.error ?? 'Unable to compile auditor evidence packet.',
+        });
       }
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Evidence packet export error',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusy(false);
     }
@@ -284,6 +340,12 @@ const CommandCenterApp = () => {
         appearance: res.overallGrade === 'AUDIT-READY' ? 'success' : 'error',
         title: `FDA 483 Adversarial Inspection Drill: ${res.overallGrade} (${res.vectorsBlocked}/${res.vectorsTested} Blocked)`,
         body: res.summary,
+      });
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'FDA 483 drill error',
+        body: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setBusy(false);
@@ -307,6 +369,12 @@ const CommandCenterApp = () => {
         body: res.result
           ? `All 6 FDA 21 CFR Part 11 gates & SHA-256 signatures verified. Jira transition "${res.transitionName}" is unlocked.`
           : res.errorMessage ?? 'Transition rejected by TraceVault Release Lock.',
+      });
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Workflow lock test error',
+        body: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setBusy(false);
@@ -333,6 +401,12 @@ const CommandCenterApp = () => {
       if (res.ok) {
         await loadDashboard();
       }
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: 'Live Jira provisioning error',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusy(false);
     }
@@ -346,14 +420,21 @@ const CommandCenterApp = () => {
         issueKey: mcpIssueKey,
       });
       setMcpPreview(res);
+      const scopeLabel = res.issueKey ? ` on ${res.issueKey}` : ' (full vault)';
       setStatusMessage({
         appearance: res.ok ? 'success' : 'error',
         title: res.ok
           ? `Atlassian MCP Tool "${toolName}" Executed (${res.latencyMs}ms)`
           : `MCP Tool Error (${toolName})`,
         body: res.ok
-          ? `Invoked deterministic rovo:mcp handler on ${mcpIssueKey} via tracevault-mcp-server (tag: trcvault). Inspect full JSON payload in the Atlassian MCP Inspector tab.`
+          ? `Invoked deterministic rovo:mcp handler${scopeLabel} via tracevault-mcp-server (tag: trcvault). Inspect full JSON payload below.`
           : res.error ?? 'Unknown error invoking MCP tool.',
+      });
+    } catch (err) {
+      setStatusMessage({
+        appearance: 'error',
+        title: `MCP tool invocation failed (${toolName})`,
+        body: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setBusy(false);
@@ -392,6 +473,11 @@ const CommandCenterApp = () => {
           data.items.reduce((acc, item) => acc + item.complianceScore, 0) / data.items.length
         )
       : 0;
+
+  const mcpIssueOptions = data.items.map((item) => ({
+    label: `${item.issueKey} (${item.isDemoRecord ? 'Pack' : 'LIVE'} · ${item.verdict})`,
+    value: item.issueKey,
+  }));
 
   const changeRows = data.items.map((item) => ({
     key: item.issueKey,
@@ -445,28 +531,24 @@ const CommandCenterApp = () => {
   }));
 
   const ledgerRows = data.ledger.map((block) => {
-    const currentSnap = snapshotByKey.get(block.issueKey);
-    const isRevoked = Boolean(currentSnap && block.changeSnapshotHash !== currentSnap);
-    const isRejected = block.decision === 'REJECTED';
+    const binding = formatBlockBinding(block, snapshotByKey.get(block.issueKey));
     return {
       key: block.blockHash,
       cells: [
-        { key: 'idx', content: <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>#{block.index}</Lozenge> },
+        { key: 'idx', content: <Lozenge appearance={binding.appearance}>#{block.index}</Lozenge> },
         { key: 'issue', content: <Text weight="semibold">{block.issueKey}</Text> },
         { key: 'signer', content: <Text>{block.signerName} ({block.signerRole})</Text> },
         {
           key: 'state',
-          content: (
-            <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>
-              {isRevoked ? 'REVOKED (Drift)' : isRejected ? 'REJECTED' : 'VALID'}
-            </Lozenge>
-          ),
+          content: <Lozenge appearance={binding.appearance}>{binding.label}</Lozenge>,
         },
         { key: 'time', content: <Text>{block.signedAt.slice(0, 19).replace('T', ' ')}Z</Text> },
         { key: 'hash', content: <Text>{block.blockHash.slice(0, 18)}...</Text> },
       ],
     };
   });
+
+  const hiddenEarlierBlocks = Math.max(0, data.ledger.length - 5);
 
   return (
     <Box padding="space.200">
@@ -553,7 +635,7 @@ const CommandCenterApp = () => {
             <Tab>Release Readiness Matrix ({data.items.length})</Tab>
             <Tab>FDA 483 Stress Lab (6 Vectors)</Tab>
             <Tab>SHA-256 E-Signature Ledger ({data.ledger.length})</Tab>
-            <Tab>Atlassian MCP & skill.md Inspector (5 Tools)</Tab>
+            <Tab>Atlassian MCP &amp; skill.md Inspector (5 Tools)</Tab>
           </TabList>
 
           <TabPanel>
@@ -571,21 +653,21 @@ const CommandCenterApp = () => {
                       <Button
                         appearance={selectedPack === 'medtech' ? 'primary' : 'subtle'}
                         isDisabled={busy}
-                        onClick={() => void handleSeedDemo(false, 'medtech')}
+                        onClick={() => void handleSeedDemo(true, 'medtech')}
                       >
                         MedTech (FDA)
                       </Button>
                       <Button
                         appearance={selectedPack === 'aerospace' ? 'primary' : 'subtle'}
                         isDisabled={busy}
-                        onClick={() => void handleSeedDemo(false, 'aerospace')}
+                        onClick={() => void handleSeedDemo(true, 'aerospace')}
                       >
                         Aerospace (DO-178C)
                       </Button>
                       <Button
                         appearance={selectedPack === 'fintech' ? 'primary' : 'subtle'}
                         isDisabled={busy}
-                        onClick={() => void handleSeedDemo(false, 'fintech')}
+                        onClick={() => void handleSeedDemo(true, 'fintech')}
                       >
                         FinTech (SOX/PCI)
                       </Button>
@@ -594,6 +676,7 @@ const CommandCenterApp = () => {
                 </Box>
 
                 <DynamicTable
+                  emptyView={<Text>No regulated changes tracked yet. Click Reset Pack or Provision Live Jira Tickets above.</Text>}
                   head={{
                     cells: [
                       { key: 'key', content: 'Change Key' },
@@ -649,6 +732,7 @@ const CommandCenterApp = () => {
                       </Lozenge>
                     </Inline>
                     <DynamicTable
+                      emptyView={<Text>No drill results available.</Text>}
                       head={{
                         cells: [
                           { key: 'id', content: 'Vector' },
@@ -681,7 +765,7 @@ const CommandCenterApp = () => {
                   </Stack>
                 ) : (
                   <SectionMessage appearance="information" title="Ready to Stress-Test Controls">
-                    <Text>Click "Execute 6-Vector Drill Now" above to run all 6 adversarial FDA 483 bypass scenarios live in memory.</Text>
+                    <Text>Click &quot;Execute 6-Vector Drill Now&quot; above to run all 6 adversarial FDA 483 bypass scenarios live in memory.</Text>
                   </SectionMessage>
                 )}
               </Stack>
@@ -712,20 +796,34 @@ const CommandCenterApp = () => {
                       <Text>000000000000...</Text>
                     </Stack>
                   </Box>
+                  {hiddenEarlierBlocks > 0 && (
+                    <Inline space="space.100" alignBlock="center">
+                      <Text weight="bold">→</Text>
+                      <Lozenge appearance="default">… (+{hiddenEarlierBlocks} earlier)</Lozenge>
+                    </Inline>
+                  )}
                   {data.ledger.slice(-5).map((blk, i, arr) => {
-                    const currentSnap = snapshotByKey.get(blk.issueKey);
-                    const isRevoked = Boolean(currentSnap && blk.changeSnapshotHash !== currentSnap);
+                    const binding = formatBlockBinding(blk, snapshotByKey.get(blk.issueKey));
                     return (
                       <Inline key={blk.blockHash} space="space.100" alignBlock="center">
                         <Text weight="bold">→</Text>
                         <Box xcss={chainCard}>
                           <Stack space="space.050">
                             <Inline space="space.050">
-                              <Lozenge appearance={isRevoked ? 'removed' : i === arr.length - 1 ? 'success' : 'inprogress'} isBold>
+                              <Lozenge
+                                appearance={
+                                  binding.isBad
+                                    ? 'removed'
+                                    : i === arr.length - 1
+                                      ? 'success'
+                                      : 'inprogress'
+                                }
+                                isBold
+                              >
                                 #{blk.index} {blk.issueKey}
                               </Lozenge>
-                              {isRevoked && <Lozenge appearance="removed">REVOKED</Lozenge>}
-                              {!isRevoked && i === arr.length - 1 && <Lozenge appearance="new">HEAD</Lozenge>}
+                              {binding.isBad && <Lozenge appearance="removed">{binding.label}</Lozenge>}
+                              {!binding.isBad && i === arr.length - 1 && <Lozenge appearance="new">HEAD</Lozenge>}
                             </Inline>
                             <Text>prev: {blk.prevHash.slice(0, 10)}...</Text>
                             <Text weight="semibold">hash: {blk.blockHash.slice(0, 12)}...</Text>
@@ -738,6 +836,7 @@ const CommandCenterApp = () => {
                 </Inline>
 
                 <DynamicTable
+                  emptyView={<Text>No electronic signature blocks recorded yet.</Text>}
                   head={{
                     cells: [
                       { key: 'idx', content: 'Block' },
@@ -762,7 +861,7 @@ const CommandCenterApp = () => {
                     <Inline spread="space-between" alignBlock="center" shouldWrap>
                       <Stack space="space.050">
                         <Inline space="space.100" alignBlock="center">
-                          <Heading as="h3">Atlassian MCP (`rovo:mcp`) Live Tool Inspector</Heading>
+                          <Heading as="h3">Atlassian MCP (rovo:mcp) Live Tool Inspector</Heading>
                           <Lozenge appearance="new">tracevault-mcp-server</Lozenge>
                           <Lozenge appearance="success">tag: trcvault</Lozenge>
                         </Inline>
@@ -770,27 +869,23 @@ const CommandCenterApp = () => {
                           Invoke the exact deterministic Forge action handlers exposed over Atlassian MCP to Claude Code, Cursor, and Rovo Studio.
                         </Text>
                       </Stack>
-                      <Inline space="space.050" alignBlock="center">
-                        <Text weight="semibold">Target Issue:</Text>
-                        <ButtonGroup>
-                          {data.items.slice(0, 6).map((item) => (
-                            <Button
-                              key={item.issueKey}
-                              appearance={mcpIssueKey === item.issueKey ? 'primary' : 'subtle'}
-                              isDisabled={busy}
-                              onClick={() => setMcpIssueKey(item.issueKey)}
-                            >
-                              {item.issueKey}
-                            </Button>
-                          ))}
-                        </ButtonGroup>
-                      </Inline>
+                      <Box>
+                        <Select
+                          inputId="mcp-issue-select"
+                          options={mcpIssueOptions}
+                          value={mcpIssueOptions.find((o) => o.value === mcpIssueKey)}
+                          onChange={(opt) => {
+                            if (opt && 'value' in opt) setMcpIssueKey(String(opt.value));
+                          }}
+                        />
+                      </Box>
                     </Inline>
 
                     <DynamicTable
+                      emptyView={<Text>No MCP tools configured.</Text>}
                       head={{
                         cells: [
-                          { key: 'tool', content: 'MCP Tool (`rovo:mcp`)' },
+                          { key: 'tool', content: 'MCP Tool (rovo:mcp)' },
                           { key: 'verb', content: 'Verb' },
                           { key: 'desc', content: 'Deterministic Capability' },
                           { key: 'run', content: 'Live Test' },
@@ -824,7 +919,8 @@ const CommandCenterApp = () => {
                   <Stack space="space.100">
                     <Inline space="space.100" alignBlock="center">
                       <Heading as="h4">
-                        Live MCP JSON Response — {mcpPreview.toolName} ({mcpPreview.issueKey})
+                        Live MCP JSON Response — {mcpPreview.toolName}
+                        {mcpPreview.issueKey ? ` (${mcpPreview.issueKey})` : ' (Full Vault)'}
                       </Heading>
                       <Lozenge appearance="success">{mcpPreview.latencyMs}ms</Lozenge>
                     </Inline>
@@ -836,7 +932,7 @@ const CommandCenterApp = () => {
                 )}
 
                 <Stack space="space.100">
-                  <Heading as="h4">Open-Source Agent Skill Descriptor (`skill.md`)</Heading>
+                  <Heading as="h4">Open-Source Agent Skill Descriptor (skill.md)</Heading>
                   <CodeBlock language="yaml" text={SKILL_MD_SNIPPET} />
                 </Stack>
               </Stack>

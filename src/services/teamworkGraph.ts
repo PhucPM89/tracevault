@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { isValidIssueKey, toIsoUtc } from '../core/authoring';
 import { extractJiraDescriptionText } from '../core/ledger';
 import type {
   BlastRadiusReport,
@@ -37,10 +38,11 @@ const TEAMWORK_GRAPH_ISSUE_NEIGHBORS_QUERY = `
 `;
 
 export interface LiveEnrichmentResult {
-  change: ChangeRecord;
+  change: ChangeRecord | null;
   graphSource: BlastRadiusReport['graphSource'];
   liveJiraFound: boolean;
   liveGraphEdgesFound: number;
+  notFound?: boolean;
 }
 
 interface JiraIssueResponse {
@@ -123,6 +125,7 @@ async function queryTeamworkGraph(issueAri: string): Promise<{
     }
 
     const body = (await res.json()) as {
+      errors?: unknown[];
       data?: {
         graphStore?: {
           jiraIssueHasLinkedConfluencePage?: {
@@ -144,6 +147,10 @@ async function queryTeamworkGraph(issueAri: string): Promise<{
         };
       };
     };
+
+    if (Array.isArray(body?.errors) && body.errors.length > 0 && !body.data?.graphStore) {
+      return { sops, stakeholders, edgeCount };
+    }
 
     const pageEdges = body?.data?.graphStore?.jiraIssueHasLinkedConfluencePage?.edges ?? [];
     for (const edge of pageEdges) {
@@ -210,23 +217,52 @@ export async function hydrateChangeFromAtlassian(
   existingRecord: ChangeRecord | null,
   cloudId?: string
 ): Promise<LiveEnrichmentResult> {
-  const key = issueKey.toUpperCase();
+  const key = issueKey.trim().toUpperCase();
+  if (!isValidIssueKey(key) && !existingRecord) {
+    return {
+      change: null,
+      graphSource: 'seeded-demo',
+      liveJiraFound: false,
+      liveGraphEdgesFound: 0,
+      notFound: true,
+    };
+  }
+
   let liveJira: JiraIssueResponse | null = null;
   let remoteLinks: JiraRemoteLink[] = [];
 
+  const fetchJiraWithFallback = async (
+    targetRoute: ReturnType<typeof route>
+  ): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> } | null> => {
+    try {
+      const userRes = await api.asUser().requestJira(targetRoute);
+      if (userRes.ok) return userRes;
+      if (userRes.status !== 401 && userRes.status !== 403) return userRes;
+    } catch {
+      // Fallback to asApp() in background / non-user Rovo/MCP contexts
+    }
+    try {
+      return await api.asApp().requestJira(targetRoute);
+    } catch {
+      return null;
+    }
+  };
+
   try {
-    const issueRes = await api
-      .asUser()
-      .requestJira(route`/rest/api/3/issue/${key}?fields=summary,description,updated,status,priority,creator,reporter,assignee,components,labels,issuelinks`);
-    if (issueRes.ok) {
+    const issueRes = await fetchJiraWithFallback(
+      route`/rest/api/3/issue/${key}?fields=summary,description,updated,status,priority,creator,reporter,assignee,components,labels,issuelinks`
+    );
+    if (issueRes?.ok) {
       liveJira = (await issueRes.json()) as JiraIssueResponse;
     }
 
-    const linksRes = await api
-      .asUser()
-      .requestJira(route`/rest/api/3/issue/${key}/remotelink`);
-    if (linksRes.ok) {
-      remoteLinks = (await linksRes.json()) as JiraRemoteLink[];
+    if (liveJira) {
+      const linksRes = await fetchJiraWithFallback(
+        route`/rest/api/3/issue/${key}/remotelink`
+      );
+      if (linksRes?.ok) {
+        remoteLinks = (await linksRes.json()) as JiraRemoteLink[];
+      }
     }
   } catch {
     // Demo keys (MED-401..403) or offline unit tests won't exist on every Jira site.
@@ -285,6 +321,16 @@ export async function hydrateChangeFromAtlassian(
     };
   }
 
+  if (!liveJira && !existingRecord) {
+    return {
+      change: null,
+      graphSource: 'seeded-demo',
+      liveJiraFound: false,
+      liveGraphEdgesFound: 0,
+      notFound: true,
+    };
+  }
+
   const fields = liveJira?.fields;
   const authorId =
     existingRecord?.authorId ??
@@ -327,13 +373,27 @@ export async function hydrateChangeFromAtlassian(
       ? existingRecord.qaEvidence
       : linkedQa;
 
+  const nextSummary = fields?.summary ?? existingRecord?.summary ?? `Regulated Change ${key}`;
+  const nextDescription =
+    extractJiraDescriptionText(fields?.description) ??
+    existingRecord?.description ??
+    'Tracked via TraceVault Regulatory Change-Control.';
+  const nextComponent =
+    fields?.components?.[0]?.name ?? existingRecord?.component ?? 'regulated-core';
+
+  // Only advance lastModifiedAt on an already-tracked live record when substantive regulated
+  // content (summary, description, component) actually changed — pure status transitions
+  // (e.g. moving CLEARED -> Done) or comments must NOT revoke valid approval signatures!
+  const substantiveChanged =
+    !existingRecord ||
+    nextSummary !== existingRecord.summary ||
+    nextDescription !== existingRecord.description ||
+    nextComponent !== existingRecord.component;
+
   const baseRecord: ChangeRecord = {
     issueKey: key,
-    summary: fields?.summary ?? existingRecord?.summary ?? `Regulated Change ${key}`,
-    description:
-      extractJiraDescriptionText(fields?.description) ??
-      existingRecord?.description ??
-      'Tracked via TraceVault Regulatory Change-Control.',
+    summary: nextSummary,
+    description: nextDescription,
     riskClass:
       existingRecord?.riskClass ??
       inferRiskClass(fields?.labels, fields?.priority?.name),
@@ -344,15 +404,11 @@ export async function hydrateChangeFromAtlassian(
     ],
     authorId,
     authorName,
-    component:
-      fields?.components?.[0]?.name ?? existingRecord?.component ?? 'regulated-core',
+    component: nextComponent,
     jiraStatus: fields?.status?.name ?? existingRecord?.jiraStatus ?? 'In Review',
-    lastModifiedAt: (() => {
-      const raw = fields?.updated ?? existingRecord?.lastModifiedAt;
-      if (!raw) return new Date().toISOString();
-      const parsed = Date.parse(raw);
-      return Number.isNaN(parsed) ? raw : new Date(parsed).toISOString();
-    })(),
+    lastModifiedAt: substantiveChanged
+      ? toIsoUtc(fields?.updated, existingRecord?.lastModifiedAt)
+      : toIsoUtc(existingRecord.lastModifiedAt),
     sops: mergedSops,
     fmeaRisks: existingRecord?.fmeaRisks ?? [
       {

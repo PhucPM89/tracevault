@@ -10,6 +10,8 @@ import {
 import {
   applyNewFmeaRisk,
   applyNewLinkedSop,
+  isValidIssueKey,
+  toIsoUtc,
   validateAndBuildFmeaRisk,
   validateAndBuildLinkedSop,
 } from '../src/core/authoring';
@@ -35,7 +37,7 @@ import {
   verifyLedgerChain,
 } from '../src/core/ledger';
 import type { ChangeRecord } from '../src/core/types';
-import { evaluateWorkflowTransition } from '../src/core/workflowValidator';
+import { evaluateWorkflowTransition, isReleaseGatedTransition } from '../src/core/workflowValidator';
 import { buildAuditorEvidencePacket } from '../src/services/evidenceExport';
 
 test('canonicalSerialize produces identical output regardless of key order', () => {
@@ -739,4 +741,116 @@ test('TV-V3-5: All 5 Atlassian MCP actions expose exact skill.md schema fields (
   const drill = await runFdaInspectionDrillAction({}, deps);
   assert.equal(drill.overallGrade, 'AUDIT-READY');
   assert.equal(drill.vectorsBlocked, 6);
+});
+
+test('RT-02/RT-08: toIsoUtc normalizes Jira +0000 offsets to UTC Z and isValidIssueKey blocks malformed keys', () => {
+  assert.equal(toIsoUtc('2026-12-18T12:30:45.123+0000'), '2026-12-18T12:30:45.123Z');
+  assert.equal(toIsoUtc('2026-12-18T14:30:45.000+02:00'), '2026-12-18T12:30:45.000Z');
+  assert.equal(isValidIssueKey('MED-401'), true);
+  assert.equal(isValidIssueKey('CLSD-8'), true);
+  assert.equal(isValidIssueKey('BOGUS'), false);
+  assert.equal(isValidIssueKey('../etc/passwd'), false);
+});
+
+test('RT-07: isReleaseGatedTransition uses word boundaries and statusCategory without false positives', () => {
+  // Must NOT false-positive on intermediate / review / canceled names
+  assert.equal(isReleaseGatedTransition('Move to Awaiting Approval', 'Awaiting Approval'), false);
+  assert.equal(isReleaseGatedTransition('Reproduce Bug', 'In Progress'), false);
+  assert.equal(isReleaseGatedTransition('Delivery Prep', 'Pending Review'), false);
+  assert.equal(isReleaseGatedTransition('Mark Abandoned', 'Abandoned', 'done'), false);
+  assert.equal(isReleaseGatedTransition('Cancel Change', 'Cancelled', 'done'), false);
+  // Must strictly block release / completion / done category
+  assert.equal(isReleaseGatedTransition('Release to Production', 'Done'), true);
+  assert.equal(isReleaseGatedTransition('Complete', 'Released', 'done'), true);
+  assert.equal(isReleaseGatedTransition('Custom Finish', 'Custom Final', 'done'), true);
+});
+
+test('RT-12a: validateAndBuildLinkedSop rejects credential URLs, non-FQDN hosts, and deduplicates multiple IDs', () => {
+  const credUrl = validateAndBuildLinkedSop([], { title: 'SOP Creds', url: 'https://user:pass@example.com/pages/1' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(credUrl.ok, false);
+  const localUrl = validateAndBuildLinkedSop([], { title: 'SOP Local', url: 'https://localhost/pages/1' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(localUrl.ok, false);
+  const longUrl = validateAndBuildLinkedSop([], { title: 'SOP Long', url: `https://example.com/${'a'.repeat(520)}` }, '2026-12-18T12:00:00.000Z');
+  assert.equal(longUrl.ok, false);
+
+  const s1 = validateAndBuildLinkedSop([], { title: 'SOP One', url: 'https://site.atlassian.net/wiki/spaces/QMS/pages/123/s1' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(s1.ok, true);
+  if (!s1.ok) return;
+  const s2 = validateAndBuildLinkedSop([s1.sop], { title: 'SOP Two', url: 'https://site.atlassian.net/wiki/spaces/QMS/pages/123/s2' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(s2.ok, true);
+  if (!s2.ok) return;
+  const s3 = validateAndBuildLinkedSop([s1.sop, s2.sop], { title: 'SOP Three', url: 'https://site.atlassian.net/wiki/spaces/QMS/pages/123/s3' }, '2026-12-18T12:00:00.000Z');
+  assert.equal(s3.ok, true);
+  if (!s3.ok) return;
+  assert.equal(s1.sop.id, 'CONF-123');
+  assert.equal(s2.sop.id, 'CONF-123-2');
+  assert.equal(s3.sop.id, 'CONF-123-3');
+});
+
+test('RT-12b: validateAndBuildFmeaRisk enforces max lengths on mitigationControl and failureMode', () => {
+  const longCtrl = validateAndBuildFmeaRisk([], {
+    hazard: 'Valid hazard text',
+    severity: 5,
+    occurrence: 4,
+    detection: 4,
+    mitigationControl: 'x'.repeat(501),
+  });
+  assert.equal(longCtrl.ok, false);
+  const longMode = validateAndBuildFmeaRisk([], {
+    hazard: 'Valid hazard text',
+    failureMode: 'y'.repeat(241),
+    severity: 5,
+    occurrence: 4,
+    detection: 4,
+  });
+  assert.equal(longMode.ok, false);
+});
+
+test('RT-17: Class II/III with 0 FMEA risks fails G3 and buildSignoffPlan emits missing-FMEA/SOP/QA steps', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const emptyLive = structuredClone(changes['MED-401']);
+  emptyLive.fmeaRisks = [];
+  emptyLive.sops = [];
+  emptyLive.qaEvidence = [];
+
+  const report = evaluateCompliance(emptyLive, ledger);
+  assert.equal(report.gates.find((g) => g.gateId === 'G2')?.status, 'FAIL');
+  assert.equal(report.gates.find((g) => g.gateId === 'G3')?.status, 'FAIL');
+  assert.equal(report.gates.find((g) => g.gateId === 'G4')?.status, 'FAIL');
+
+  const plan = buildSignoffPlan(emptyLive, report, ledger);
+  assert.ok(plan.steps.some((s) => s.gateId === 'G2'));
+  assert.ok(plan.steps.some((s) => s.gateId === 'G3'));
+  assert.ok(plan.steps.some((s) => s.gateId === 'G4'));
+});
+
+test('RT-19: Rovo/MCP compliance & ledger actions include staleSignatureCount, currentSnapshotHash, and changeSnapshotHashPrefix', async () => {
+  const ds = buildMedTechDemoDataset();
+  const deps = { loadState: async () => ({ changes: ds.changes, ledger: ds.ledger }) };
+  const comp = await runCheckComplianceAction({ issueKey: 'MED-403' }, deps);
+  assert.equal(typeof comp.staleSignatureCount, 'number');
+  assert.equal(comp.currentSnapshotHash.length, 64);
+
+  const chain = await runVerifyAuditChainAction({}, deps);
+  assert.ok(chain.signatures.length > 0);
+  assert.equal(chain.signatures[0].changeSnapshotHashPrefix.length, 16);
+});
+
+test('RT-20: buildAuditorEvidencePacket escapes pipe and newline characters to prevent Markdown table injection', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med = structuredClone(changes['MED-401']);
+  med.summary = 'Bolus | Limit\nInjected Row';
+  med.fmeaRisks[0].hazard = 'Pipe | Hazard\nLine2';
+  const compliance = evaluateCompliance(med, ledger);
+  const blastRadius = computeBlastRadius(med, 'seeded-demo');
+  const chainVerification = verifyLedgerChain(ledger);
+  const packet = buildAuditorEvidencePacket({
+    change: med,
+    compliance,
+    blastRadius,
+    chainVerification,
+    ledger,
+  });
+  assert.ok(packet.markdown.includes('Bolus \\| Limit Injected Row'));
+  assert.ok(packet.markdown.includes('Pipe \\| Hazard Line2'));
 });

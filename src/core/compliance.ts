@@ -140,6 +140,11 @@ export function evaluateCompliance(
 
   // --- G3: FMEA Risk Priority Number (RPN) Mitigation (ISO 14971) ---
   const g3Findings: string[] = [];
+  if (change.riskClass !== 'Class I' && change.fmeaRisks.length === 0) {
+    g3Findings.push(
+      `No ISO 14971 FMEA risk assessment recorded for ${change.riskClass} change ${change.issueKey}.`
+    );
+  }
   for (const risk of change.fmeaRisks) {
     const validFactors =
       Number.isFinite(risk.severity) &&
@@ -299,6 +304,15 @@ export function buildSignoffPlan(
   let priority = 1;
 
   // 1. Mitigate high-RPN FMEA risks first (patient/system safety)
+  if (change.riskClass !== 'Class I' && change.fmeaRisks.length === 0) {
+    steps.push({
+      priority: priority++,
+      gateId: 'G3',
+      action: `Log at least one ISO 14971 FMEA hazard assessment for ${change.riskClass} change ${change.issueKey}.`,
+      ownerRole: 'CLINICAL_SAFETY',
+      target: change.issueKey,
+    });
+  }
   for (const risk of change.fmeaRisks) {
     const rpn = computeRpn(risk);
     if (rpn >= FMEA_RPN_THRESHOLD && (!risk.mitigated || !risk.mitigationControl.trim())) {
@@ -312,7 +326,16 @@ export function buildSignoffPlan(
     }
   }
 
-  // 2. Refresh stale Confluence SOPs
+  // 2. Refresh stale Confluence SOPs (or link one if missing)
+  if (change.sops.length === 0) {
+    steps.push({
+      priority: priority++,
+      gateId: 'G2',
+      action: `Link and review at least one controlled Confluence SOP for ${change.issueKey}.`,
+      ownerRole: 'REGULATORY_AFFAIRS',
+      target: change.issueKey,
+    });
+  }
   const changeTs = parseTimestamp(change.lastModifiedAt);
   for (const sop of change.sops) {
     if (parseTimestamp(sop.lastReviewedAt) < changeTs) {
@@ -326,7 +349,16 @@ export function buildSignoffPlan(
     }
   }
 
-  // 3. Complete pending QA evidence
+  // 3. Complete pending QA evidence (or attach one if missing)
+  if (change.qaEvidence.length === 0) {
+    steps.push({
+      priority: priority++,
+      gateId: 'G4',
+      action: `Link a Verified QA verification/validation test artifact to ${change.issueKey}.`,
+      ownerRole: 'QA_LEAD',
+      target: change.issueKey,
+    });
+  }
   for (const ev of change.qaEvidence) {
     if (ev.status !== 'Verified' && ev.status !== 'Done') {
       steps.push({

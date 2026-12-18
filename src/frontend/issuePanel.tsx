@@ -3,7 +3,6 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
-  ButtonGroup,
   CodeBlock,
   DynamicTable,
   Heading,
@@ -92,6 +91,9 @@ const IssuePanelApp = () => {
   const [rationale, setRationale] = useState<string>(
     'Verified all regulatory evidence, SOP revision alignment, and FMEA residual risk.'
   );
+  const [mitigationInput, setMitigationInput] = useState<string>(
+    'Verified independent hardware clamp + automated regression test suite'
+  );
   const [packetMarkdown, setPacketMarkdown] = useState<string | null>(null);
   const [newSopTitle, setNewSopTitle] = useState<string>('');
   const [newSopUrl, setNewSopUrl] = useState<string>('');
@@ -168,14 +170,18 @@ const IssuePanelApp = () => {
   const handleSign = async (testSelfApproval = false) => {
     if (!data) return;
     const isSelf = testSelfApproval || signerRole === 'AUTHOR';
-    // On live Jira issues (!isDemoRecord), always bind to the real Forge-authenticated user
-    // accountId so legitimate reviewers are never rejected by TV-CRIT-1 anti-spoofing!
-    const effectiveSignerId = !data.change.isDemoRecord
-      ? data.currentUserAccountId
-      : isSelf
-        ? data.change.authorId
-        : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    // When testing Author Self-Approval guard, ALWAYS submit the change's authorId so the backend
+    // Separation-of-Duties / Identity guard deterministically rejects it (never approves!).
+    // For normal live signing, bind strictly to the Forge-authenticated accountId.
+    const effectiveSignerId = testSelfApproval
+      ? data.change.authorId
+      : !data.change.isDemoRecord
+        ? data.currentUserAccountId
+        : isSelf
+          ? data.change.authorId
+          : `usr-${signerRole.toLowerCase()}-${signerName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     const effectiveSignerName = isSelf ? data.change.authorName : signerName;
+    const effectiveRole: SignerRole = testSelfApproval ? 'AUTHOR' : signerRole;
 
     await runAction(
       'sign',
@@ -183,12 +189,12 @@ const IssuePanelApp = () => {
       {
         signerId: effectiveSignerId,
         signerName: effectiveSignerName,
-        signerRole,
-        meaning: `${signerRole} Release Sign-Off (21 CFR Part 11.50)`,
+        signerRole: effectiveRole,
+        meaning: `${effectiveRole} Release Sign-Off (21 CFR Part 11.50)`,
         decision: 'APPROVED',
         rationale,
       },
-      `Appended SHA-256 electronic signature block by ${effectiveSignerName} (${signerRole}).`
+      `Appended SHA-256 electronic signature block by ${effectiveSignerName} (${effectiveRole}).`
     );
   };
 
@@ -214,6 +220,12 @@ const IssuePanelApp = () => {
         body: res.result
           ? 'All 6 FDA 21 CFR Part 11 gates & SHA-256 signatures passed. Transition to Done / Released is unlocked.'
           : res.errorMessage ?? 'Release transition blocked by TraceVault Release Lock.',
+      });
+    } catch (err) {
+      setBanner({
+        appearance: 'error',
+        title: 'Workflow Validator Test Error',
+        body: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setBusyAction(null);
@@ -256,10 +268,11 @@ const IssuePanelApp = () => {
     if (!data) return;
     setBusyAction('export');
     try {
-      const res = await invoke<{ ok: boolean; packet?: { markdown: string; packetId: string } }>(
-        'exportEvidencePacket',
-        { issueKey: data.change.issueKey }
-      );
+      const res = await invoke<{
+        ok: boolean;
+        error?: string;
+        packet?: { markdown: string; packetId: string };
+      }>('exportEvidencePacket', { issueKey: data.change.issueKey });
       if (res.ok && res.packet) {
         setPacketMarkdown(res.packet.markdown);
         setBanner({
@@ -267,7 +280,19 @@ const IssuePanelApp = () => {
           title: `Generated ${res.packet.packetId}`,
           body: 'Inspection-ready FDA 21 CFR Part 11 evidence packet compiled below.',
         });
+      } else {
+        setBanner({
+          appearance: 'error',
+          title: 'Evidence Packet Export Failed',
+          body: res.error ?? 'Unable to compile auditor evidence packet.',
+        });
       }
+    } catch (err) {
+      setBanner({
+        appearance: 'error',
+        title: 'Evidence Packet Export Error',
+        body: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -378,7 +403,7 @@ const IssuePanelApp = () => {
                   'mitigateRisk',
                   {
                     riskId: risk.id,
-                    mitigationControl: `Verified engineering mitigation & regression evidence for ${risk.id} (${risk.hazard})`,
+                    mitigationControl: mitigationInput.trim(),
                   },
                   `Recorded verified engineering mitigation for ${risk.id}.`
                 )
@@ -386,8 +411,10 @@ const IssuePanelApp = () => {
             >
               Verify Mitigation
             </Button>
-          ) : (
+          ) : risk.mitigated ? (
             <Lozenge appearance="success">MITIGATED</Lozenge>
+          ) : (
+            <Lozenge appearance="default">ACCEPTABLE (&lt;100)</Lozenge>
           ),
         },
       ],
@@ -440,19 +467,16 @@ const IssuePanelApp = () => {
                 BLAST {blastRadius.tier} ({blastRadius.blastScore}/100)
               </Lozenge>
             </Inline>
-            <Inline space="space.100">
-              <ButtonGroup>
-                {data.availableDemoKeys.map((demoKey) => (
-                  <Button
-                    key={demoKey}
-                    appearance={change.issueKey === demoKey ? 'primary' : 'subtle'}
-                    onClick={() => setSelectedKey(demoKey)}
-                  >
-                    {demoKey}
-                  </Button>
-                ))}
-              </ButtonGroup>
-            </Inline>
+            <Box>
+              <Select
+                inputId="issue-switcher"
+                options={data.availableDemoKeys.map((k) => ({ label: k, value: k }))}
+                value={{ label: change.issueKey, value: change.issueKey }}
+                onChange={(opt) => {
+                  if (opt && 'value' in opt) setSelectedKey(String(opt.value));
+                }}
+              />
+            </Box>
           </Inline>
 
           <Text>{change.summary}</Text>
@@ -541,6 +565,7 @@ const IssuePanelApp = () => {
             <Stack space="space.200">
               <Heading as="h4">Linked Confluence SOPs (G2 Stale-SOP Drift)</Heading>
               <DynamicTable
+                emptyView={<Text>No Confluence SOPs linked yet. Link one below to activate Gate G2 tracking.</Text>}
                 head={{
                   cells: [
                     { key: 'title', content: 'Confluence SOP' },
@@ -583,7 +608,14 @@ const IssuePanelApp = () => {
               </Box>
 
               <Heading as="h4">ISO 14971 FMEA Hazard Matrix (G3 RPN ≥ 100 Gate)</Heading>
+              <Textfield
+                name="mitigationInput"
+                defaultValue={mitigationInput}
+                onChange={(e) => setMitigationInput(e.target.value)}
+                placeholder="Engineering Mitigation Control used when clicking Verify Mitigation (>= 8 chars)"
+              />
               <DynamicTable
+                emptyView={<Text>No FMEA hazards recorded yet. Log one below for Class II/III compliance.</Text>}
                 head={{
                   cells: [
                     { key: 'id', content: 'Hazard' },
@@ -642,33 +674,37 @@ const IssuePanelApp = () => {
               </Box>
 
               <Heading as="h4">QA Verification Artifacts (G4)</Heading>
-              <Stack space="space.100">
-                {change.qaEvidence.map((qa) => (
-                  <Inline key={qa.id} spread="space-between" alignBlock="center">
-                    <Text>
-                      {qa.id} — {qa.title} ({qa.artifactType})
-                    </Text>
-                    {qa.status === 'Verified' || qa.status === 'Done' ? (
-                      <Lozenge appearance="success">{qa.status}</Lozenge>
-                    ) : (
-                      <Button
-                        appearance="primary"
-                        isDisabled={busyAction !== null}
-                        onClick={() =>
-                          void runAction(
-                            `qa-${qa.id}`,
-                            'verifyQa',
-                            { qaId: qa.id },
-                            `Verified QA artifact ${qa.id}.`
-                          )
-                        }
-                      >
-                        Mark QA Verified
-                      </Button>
-                    )}
-                  </Inline>
-                ))}
-              </Stack>
+              {change.qaEvidence.length === 0 ? (
+                <Text>No QA verification artifacts linked yet (Gate G4 requires at least one Verified/Done test artifact).</Text>
+              ) : (
+                <Stack space="space.100">
+                  {change.qaEvidence.map((qa) => (
+                    <Inline key={qa.id} spread="space-between" alignBlock="center">
+                      <Text>
+                        {qa.id} — {qa.title} ({qa.artifactType})
+                      </Text>
+                      {qa.status === 'Verified' || qa.status === 'Done' ? (
+                        <Lozenge appearance="success">{qa.status}</Lozenge>
+                      ) : (
+                        <Button
+                          appearance="primary"
+                          isDisabled={busyAction !== null}
+                          onClick={() =>
+                            void runAction(
+                              `qa-${qa.id}`,
+                              'verifyQa',
+                              { qaId: qa.id },
+                              `Verified QA artifact ${qa.id}.`
+                            )
+                          }
+                        >
+                          Mark QA Verified
+                        </Button>
+                      )}
+                    </Inline>
+                  ))}
+                </Stack>
+              )}
             </Stack>
           </Box>
         </TabPanel>
@@ -714,6 +750,7 @@ const IssuePanelApp = () => {
               </Box>
 
               <DynamicTable
+                emptyView={<Text>No downstream stakeholders mapped yet via Teamwork Graph or Jira links.</Text>}
                 head={{
                   cells: [
                     { key: 'name', content: 'Stakeholder' },
@@ -742,7 +779,7 @@ const IssuePanelApp = () => {
                     <Box>
                       <Textfield
                         name="signerName"
-                        value={signerName}
+                        defaultValue={signerName}
                         onChange={(e) => setSignerName(e.target.value)}
                         placeholder="Signer Full Name"
                       />
@@ -760,7 +797,7 @@ const IssuePanelApp = () => {
                   </Inline>
                   <Textfield
                     name="rationale"
-                    value={rationale}
+                    defaultValue={rationale}
                     onChange={(e) => setRationale(e.target.value)}
                     placeholder="21 CFR 11.50 Signed Meaning & Technical Rationale"
                   />
@@ -803,8 +840,14 @@ const IssuePanelApp = () => {
                           <Lozenge appearance={isRevoked || isRejected ? 'removed' : 'success'}>
                             BLOCK #{sig.index}
                           </Lozenge>
-                          <Lozenge appearance={isRevoked ? 'removed' : isRejected ? 'removed' : 'success'}>
-                            {isRevoked ? 'REVOKED (Snapshot Drift)' : isRejected ? 'REJECTED' : 'VALID (Bound)'}
+                          <Lozenge appearance={isRejected || isRevoked ? 'removed' : 'success'}>
+                            {isRejected
+                              ? isRevoked
+                                ? 'REJECTED (Prior Rev)'
+                                : 'REJECTED'
+                              : isRevoked
+                                ? 'REVOKED (Snapshot Drift)'
+                                : 'VALID (Bound)'}
                           </Lozenge>
                           <Text weight="semibold">
                             {sig.signerName} ({sig.signerRole}) — {sig.decision}

@@ -7,7 +7,12 @@ import {
   runGetBlastRadiusAction,
   runVerifyAuditChainAction,
 } from './actions/rovoActions';
-import { validateAndBuildFmeaRisk, validateAndBuildLinkedSop } from './core/authoring';
+import {
+  isValidIssueKey,
+  toIsoUtc,
+  validateAndBuildFmeaRisk,
+  validateAndBuildLinkedSop,
+} from './core/authoring';
 import { computeBlastRadius } from './core/blastRadius';
 import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
@@ -19,7 +24,7 @@ import {
   simulateTamperDetection,
   verifyLedgerChain,
 } from './core/ledger';
-import type { SignerRole } from './core/types';
+import type { ChangeRecord, ESignatureBlock, SignerRole } from './core/types';
 import { evaluateWorkflowTransition } from './core/workflowValidator';
 import { buildAuditorEvidencePacket } from './services/evidenceExport';
 import { provisionLiveJiraDemoIssues } from './services/jiraProvisioner';
@@ -56,44 +61,101 @@ function extractContextIssueKey(req: {
   return 'MED-401';
 }
 
-function extractContextUser(req: { context?: Record<string, unknown> }) {
+function extractContextUser(req: { context?: Record<string, unknown> }): {
+  accountId: string | null;
+} {
   const accountId =
-    typeof req.context?.accountId === 'string' && req.context.accountId
-      ? req.context.accountId
-      : 'usr-qa-reviewer';
+    typeof req.context?.accountId === 'string' && req.context.accountId.trim()
+      ? req.context.accountId.trim()
+      : null;
   return { accountId };
+}
+
+async function resolveAuthoritativeJiraDisplayName(fallbackAccountId: string): Promise<string> {
+  try {
+    const res = await api.asUser().requestJira(route`/rest/api/3/myself`);
+    if (res.ok) {
+      const me = (await res.json()) as { displayName?: string };
+      if (typeof me?.displayName === 'string' && me.displayName.trim()) {
+        return me.displayName.trim().slice(0, 120);
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return `Atlassian User (${fallbackAccountId})`;
+}
+
+async function syncJiraComplianceProperty(
+  change: ChangeRecord,
+  ledger: ESignatureBlock[]
+): Promise<void> {
+  if (change.isDemoRecord) return;
+  try {
+    const report = evaluateCompliance(change, ledger);
+    await api
+      .asApp()
+      .requestJira(route`/rest/api/3/issue/${change.issueKey}/properties/tracevault.compliance`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verdict: report.verdict,
+          complianceScore: report.complianceScore,
+          passedCount: report.passedCount,
+          totalGates: report.gates.length,
+          staleSignatureCount: report.staleSignatureCount,
+          snapshotHash: report.currentSnapshotHash.slice(0, 16),
+          evaluatedAt: report.evaluatedAt,
+        }),
+      });
+  } catch {
+    // Non-fatal in unit tests or restricted projects
+  }
+}
+
+function sortTrackedKeys(changes: Record<string, ChangeRecord>, priorityKey?: string): string[] {
+  const entries = Object.values(changes);
+  entries.sort((a, b) => {
+    if (priorityKey && a.issueKey === priorityKey) return -1;
+    if (priorityKey && b.issueKey === priorityKey) return 1;
+    const aLive = a.isDemoRecord ? 1 : 0;
+    const bLive = b.isDemoRecord ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.issueKey.localeCompare(b.issueKey);
+  });
+  return entries.map((e) => e.issueKey);
 }
 
 resolver.define('getDashboard', async () => {
   const { changes, ledger, meta } = await ensureInitialized();
   const chainVerification = verifyLedgerChain(ledger);
 
-  const items = Object.values(changes)
-    .sort((a, b) => a.issueKey.localeCompare(b.issueKey))
-    .map((change) => {
-      const compliance = evaluateCompliance(change, ledger);
-      const blast = computeBlastRadius(
-        change,
-        change.isDemoRecord ? 'seeded-demo' : 'hybrid-graph-kvs'
-      );
-      return {
-        issueKey: change.issueKey,
-        summary: change.summary,
-        riskClass: change.riskClass,
-        authorName: change.authorName,
-        component: change.component,
-        verdict: compliance.verdict,
-        complianceScore: compliance.complianceScore,
-        passedCount: compliance.passedCount,
-        totalGates: compliance.gates.length,
-        blastScore: blast.blastScore,
-        blastTier: blast.tier,
-        staleSops: blast.staleSops,
-        blockerCount: compliance.blockers.length,
-        currentSnapshotHash: compliance.currentSnapshotHash,
-        isDemoRecord: Boolean(change.isDemoRecord),
-      };
-    });
+  const orderedKeys = sortTrackedKeys(changes);
+  const items = orderedKeys.map((key) => {
+    const change = changes[key];
+    const compliance = evaluateCompliance(change, ledger);
+    const blast = computeBlastRadius(
+      change,
+      change.isDemoRecord ? 'seeded-demo' : 'hybrid-graph-kvs'
+    );
+    return {
+      issueKey: change.issueKey,
+      summary: change.summary,
+      riskClass: change.riskClass,
+      authorName: change.authorName,
+      component: change.component,
+      verdict: compliance.verdict,
+      complianceScore: compliance.complianceScore,
+      passedCount: compliance.passedCount,
+      totalGates: compliance.gates.length,
+      blastScore: blast.blastScore,
+      blastTier: blast.tier,
+      staleSops: blast.staleSops,
+      blockerCount: compliance.blockers.length,
+      currentSnapshotHash: compliance.currentSnapshotHash,
+      isDemoRecord: Boolean(change.isDemoRecord),
+    };
+  });
 
   return {
     meta,
@@ -119,15 +181,20 @@ resolver.define('getIssueCompliance', async (req) => {
   const cloudId = typeof req.context?.cloudId === 'string' ? req.context.cloudId : undefined;
 
   const hydrated = await hydrateChangeFromAtlassian(issueKey, existing, cloudId);
+  if (hydrated.notFound || !hydrated.change) {
+    throw new Error(`Change record ${issueKey} was not found in TraceVault or Jira.`);
+  }
+
+  // Only persist to KVS when real Jira data was found (never pollute KVS with phantom keys).
   if (
-    !existing ||
-    (hydrated.liveJiraFound &&
-      (hydrated.change.summary !== existing.summary ||
-        hydrated.change.description !== existing.description ||
-        hydrated.change.lastModifiedAt !== existing.lastModifiedAt ||
-        hydrated.change.jiraStatus !== existing.jiraStatus ||
-        hydrated.change.sops.length !== existing.sops.length ||
-        hydrated.change.stakeholders.length !== existing.stakeholders.length))
+    hydrated.liveJiraFound &&
+    (!existing ||
+      hydrated.change.summary !== existing.summary ||
+      hydrated.change.description !== existing.description ||
+      hydrated.change.lastModifiedAt !== existing.lastModifiedAt ||
+      hydrated.change.jiraStatus !== existing.jiraStatus ||
+      hydrated.change.sops.length !== existing.sops.length ||
+      hydrated.change.stakeholders.length !== existing.stakeholders.length)
   ) {
     await saveChange(hydrated.change);
   }
@@ -139,10 +206,10 @@ resolver.define('getIssueCompliance', async (req) => {
   const chainVerification = verifyLedgerChain(ledger);
   const issueSignatures = ledger.filter((b) => b.issueKey === change.issueKey);
 
-  const trackedKeys = Object.keys(changes).sort((a, b) => a.localeCompare(b));
-  const availableKeys = trackedKeys.includes(change.issueKey)
-    ? trackedKeys
-    : [change.issueKey, ...trackedKeys];
+  const availableKeys = sortTrackedKeys(
+    { ...changes, [change.issueKey]: change },
+    change.issueKey
+  );
 
   return {
     change,
@@ -151,8 +218,8 @@ resolver.define('getIssueCompliance', async (req) => {
     signoffPlan,
     chainVerification,
     issueSignatures,
-    availableDemoKeys: availableKeys.slice(0, 6),
-    currentUserAccountId: extractContextUser(req).accountId,
+    availableDemoKeys: availableKeys,
+    currentUserAccountId: extractContextUser(req).accountId ?? '',
   };
 });
 
@@ -172,20 +239,32 @@ resolver.define('markSopReviewed', async (req) => {
   if (!existing) {
     return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, sopId: '' };
   }
-  // Enforce Separation of Duties on live Jira tickets: author cannot self-review SOPs.
-  if (!existing.isDemoRecord && ctxUser.accountId === existing.authorId) {
-    return {
-      ok: false,
-      error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-review controlled SOPs on live ticket ${issueKey}.`,
-      issueKey,
-      sopId: String(req.payload?.sopId ?? ''),
-    };
+  if (!existing.isDemoRecord) {
+    if (!ctxUser.accountId) {
+      return {
+        ok: false,
+        error: '21 CFR Part 11 Authentication Required: missing Forge user context.',
+        issueKey,
+        sopId: String(req.payload?.sopId ?? ''),
+      };
+    }
+    if (ctxUser.accountId === existing.authorId) {
+      return {
+        ok: false,
+        error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-review controlled SOPs on live ticket ${issueKey}.`,
+        issueKey,
+        sopId: String(req.payload?.sopId ?? ''),
+      };
+    }
   }
-  const sopId = String(req.payload?.sopId ?? '');
+  const sopId = String(req.payload?.sopId ?? '').trim();
   const reviewerName = existing.isDemoRecord
-    ? String(req.payload?.reviewerName ?? 'Elena Rostova (Regulatory Affairs)')
-    : `Atlassian User (${ctxUser.accountId})`;
+    ? String(req.payload?.reviewerName ?? 'Elena Rostova (Regulatory Affairs)').slice(0, 120)
+    : await resolveAuthoritativeJiraDisplayName(ctxUser.accountId!);
   const updated = await markSopReviewed(issueKey, sopId, reviewerName);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: Boolean(updated), issueKey, sopId };
 });
 
@@ -196,10 +275,35 @@ resolver.define('mitigateRisk', async (req) => {
   if (!existing) {
     return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, riskId: '' };
   }
-  const riskId = String(req.payload?.riskId ?? '');
+  const riskId = String(req.payload?.riskId ?? '').trim();
+  if (!existing.isDemoRecord) {
+    if (!ctxUser.accountId) {
+      return {
+        ok: false,
+        error: '21 CFR Part 11 Authentication Required: missing Forge user context.',
+        issueKey,
+        riskId,
+      };
+    }
+    if (ctxUser.accountId === existing.authorId) {
+      return {
+        ok: false,
+        error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-verify ISO 14971 FMEA mitigations on live ticket ${issueKey}.`,
+        issueKey,
+        riskId,
+      };
+    }
+  }
   const rawControl =
     typeof req.payload?.mitigationControl === 'string' ? req.payload.mitigationControl.trim() : '';
-  // On live non-demo Jira tickets, NEVER fabricate fake MedTech mitigation text when none was supplied!
+  if (rawControl.length > 500) {
+    return {
+      ok: false,
+      error: 'Mitigation control description must be <= 500 characters.',
+      issueKey,
+      riskId,
+    };
+  }
   if (!existing.isDemoRecord && rawControl.length < 8) {
     return {
       ok: false,
@@ -213,6 +317,9 @@ resolver.define('mitigateRisk', async (req) => {
     rawControl ||
     'Independent dual-ADC hardware clamp + software watchdog verified via regression suite';
   const updated = await verifyFmeaMitigation(issueKey, riskId, mitigationControl);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: Boolean(updated), issueKey, riskId };
 });
 
@@ -223,17 +330,29 @@ resolver.define('verifyQa', async (req) => {
   if (!existing) {
     return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, qaId: '' };
   }
-  // Enforce Separation of Duties on live Jira tickets: author cannot self-verify QA evidence.
-  if (!existing.isDemoRecord && ctxUser.accountId === existing.authorId) {
-    return {
-      ok: false,
-      error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-verify QA evidence on live ticket ${issueKey}.`,
-      issueKey,
-      qaId: String(req.payload?.qaId ?? ''),
-    };
+  if (!existing.isDemoRecord) {
+    if (!ctxUser.accountId) {
+      return {
+        ok: false,
+        error: '21 CFR Part 11 Authentication Required: missing Forge user context.',
+        issueKey,
+        qaId: String(req.payload?.qaId ?? ''),
+      };
+    }
+    if (ctxUser.accountId === existing.authorId) {
+      return {
+        ok: false,
+        error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot self-verify QA evidence on live ticket ${issueKey}.`,
+        issueKey,
+        qaId: String(req.payload?.qaId ?? ''),
+      };
+    }
   }
-  const qaId = String(req.payload?.qaId ?? '');
+  const qaId = String(req.payload?.qaId ?? '').trim();
   const updated = await verifyQaArtifact(issueKey, qaId);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: Boolean(updated), issueKey, qaId };
 });
 
@@ -245,10 +364,17 @@ resolver.define('acknowledgeOwner', async (req) => {
     return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, accountId: '' };
   }
   const requestedAccountId = String(req.payload?.accountId ?? '').trim();
-  // On live regulated Jira records, users can ONLY acknowledge on behalf of their own Forge accountId.
+  if (!existing.isDemoRecord && !ctxUser.accountId) {
+    return {
+      ok: false,
+      error: '21 CFR Part 11 Authentication Required: missing Forge user context.',
+      issueKey,
+      accountId: requestedAccountId,
+    };
+  }
   const accountId = existing.isDemoRecord
-    ? requestedAccountId || ctxUser.accountId
-    : ctxUser.accountId;
+    ? requestedAccountId || ctxUser.accountId || 'usr-stakeholder-demo'
+    : ctxUser.accountId!;
   if (!existing.isDemoRecord && requestedAccountId && requestedAccountId !== ctxUser.accountId) {
     return {
       ok: false,
@@ -258,6 +384,9 @@ resolver.define('acknowledgeOwner', async (req) => {
     };
   }
   const updated = await acknowledgeStakeholder(issueKey, accountId);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: Boolean(updated), issueKey, accountId };
 });
 
@@ -271,22 +400,34 @@ resolver.define('signChange', async (req) => {
       error: `Change record ${issueKey} not found in TraceVault.`,
     };
   }
+  if (!existing.isDemoRecord && !ctxUser.accountId) {
+    return {
+      ok: false as const,
+      error: '21 CFR Part 11 Authentication Required: missing Forge user context.',
+    };
+  }
   const requestedSignerId =
     typeof req.payload?.signerId === 'string' && req.payload.signerId.trim()
       ? req.payload.signerId.trim()
       : undefined;
-  // Strictly enforce Atlassian Forge authenticated accountId on live non-demo records (zero SoD spoofing!).
-  const signerId = resolveAuthorizedSignerId(existing, ctxUser.accountId, requestedSignerId);
+  const effectiveCtxId = ctxUser.accountId ?? 'usr-demo-reviewer';
+  const signerId = resolveAuthorizedSignerId(existing, effectiveCtxId, requestedSignerId);
   if (!existing.isDemoRecord && requestedSignerId && requestedSignerId !== ctxUser.accountId) {
     return {
       ok: false as const,
       error: `21 CFR Part 11 Identity Violation: cannot spoof signerId "${requestedSignerId}" on live ticket ${issueKey} (authenticated as ${ctxUser.accountId}).`,
     };
   }
-  const signerName =
-    typeof req.payload?.signerName === 'string' && req.payload.signerName.trim()
-      ? req.payload.signerName.trim()
-      : 'Independent Reviewer';
+
+  const rawSignerName =
+    typeof req.payload?.signerName === 'string' ? req.payload.signerName.trim() : '';
+  if (rawSignerName.length > 120) {
+    return { ok: false as const, error: 'Signer name must be <= 120 characters.' };
+  }
+  const signerName = existing.isDemoRecord
+    ? rawSignerName || 'Independent Reviewer'
+    : await resolveAuthoritativeJiraDisplayName(ctxUser.accountId!);
+
   const validatedRole = parseValidatedSignerRole(req.payload?.signerRole ?? 'QA_LEAD');
   if (!validatedRole) {
     return {
@@ -295,17 +436,26 @@ resolver.define('signChange', async (req) => {
     };
   }
   const signerRole: SignerRole = validatedRole;
-  const meaning =
-    typeof req.payload?.meaning === 'string' && req.payload.meaning.trim()
-      ? req.payload.meaning.trim()
-      : `${signerRole} Release Approval (21 CFR Part 11.50)`;
-  const decision = req.payload?.decision === 'REJECTED' ? 'REJECTED' : 'APPROVED';
-  const rationale =
-    typeof req.payload?.rationale === 'string' && req.payload.rationale.trim()
-      ? req.payload.rationale.trim()
-      : 'Reviewed regulatory gates, SOP freshness, FMEA mitigations, and verification artifacts.';
 
-  return recordSignature({
+  const rawMeaning =
+    typeof req.payload?.meaning === 'string' ? req.payload.meaning.trim() : '';
+  if (rawMeaning.length > 200) {
+    return { ok: false as const, error: '21 CFR 11.50 meaning must be <= 200 characters.' };
+  }
+  const meaning = rawMeaning || `${signerRole} Release Approval (21 CFR Part 11.50)`;
+
+  const decision = req.payload?.decision === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+
+  const rawRationale =
+    typeof req.payload?.rationale === 'string' ? req.payload.rationale.trim() : '';
+  if (rawRationale.length > 1000) {
+    return { ok: false as const, error: 'Signature rationale must be <= 1000 characters.' };
+  }
+  const rationale =
+    rawRationale ||
+    'Reviewed regulatory gates, SOP freshness, FMEA mitigations, and verification artifacts.';
+
+  const result = await recordSignature({
     issueKey,
     signerId,
     signerName,
@@ -314,6 +464,10 @@ resolver.define('signChange', async (req) => {
     decision,
     rationale,
   });
+  if (result.ok) {
+    await syncJiraComplianceProperty(existing, result.ledger);
+  }
+  return result;
 });
 
 resolver.define('verifyChain', async () => {
@@ -366,7 +520,7 @@ resolver.define('provisionLiveJira', async (req) => {
   const industryPack: IndustryPackId =
     rawPack === 'aerospace' || rawPack === 'fintech' ? rawPack : 'medtech';
   const ctxUser = extractContextUser(req);
-  return provisionLiveJiraDemoIssues(projectKey, ctxUser.accountId, industryPack);
+  return provisionLiveJiraDemoIssues(projectKey, ctxUser.accountId ?? undefined, industryPack);
 });
 
 resolver.define('exportEvidencePacket', async (req) => {
@@ -394,30 +548,51 @@ resolver.define('exportEvidencePacket', async (req) => {
 
 resolver.define('addFmeaHazard', async (req) => {
   const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
   const existing = await getChange(issueKey);
   if (!existing) {
     return { ok: false, error: `Change record ${issueKey} not found.` };
   }
+  if (!existing.isDemoRecord && !ctxUser.accountId) {
+    return { ok: false, error: '21 CFR Part 11 Authentication Required: missing Forge user context.' };
+  }
+  const suppliedControl =
+    typeof req.payload?.mitigationControl === 'string' ? req.payload.mitigationControl.trim() : '';
+  // Enforce Separation of Duties: authors cannot self-mitigate FMEA hazards on creation!
+  if (!existing.isDemoRecord && ctxUser.accountId === existing.authorId && suppliedControl.length > 0) {
+    return {
+      ok: false,
+      error: `21 CFR Part 11 Separation-of-Duties violation: author (${ctxUser.accountId}) cannot pre-mitigate FMEA hazards on live ticket ${issueKey}. Log the hazard unmitigated for independent QA/Safety verification.`,
+    };
+  }
   const built = validateAndBuildFmeaRisk(existing.fmeaRisks, {
     hazard: String(req.payload?.hazard ?? ''),
+    failureMode: typeof req.payload?.failureMode === 'string' ? req.payload.failureMode : '',
     severity: Number(req.payload?.severity),
     occurrence: Number(req.payload?.occurrence),
     detection: Number(req.payload?.detection),
     mitigationControl:
-      typeof req.payload?.mitigationControl === 'string' ? req.payload.mitigationControl : '',
+      !existing.isDemoRecord && ctxUser.accountId === existing.authorId ? '' : suppliedControl,
   });
   if (!built.ok) {
     return { ok: false, error: built.error };
   }
-  await addFmeaRiskToChange(issueKey, built.risk);
+  const updated = await addFmeaRiskToChange(issueKey, built.risk);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: true, issueKey, risk: built.risk, rpn: built.rpn };
 });
 
 resolver.define('linkConfluenceSop', async (req) => {
   const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
   const existing = await getChange(issueKey);
   if (!existing) {
     return { ok: false, error: `Change record ${issueKey} not found.` };
+  }
+  if (!existing.isDemoRecord && !ctxUser.accountId) {
+    return { ok: false, error: '21 CFR Part 11 Authentication Required: missing Forge user context.' };
   }
   const built = validateAndBuildLinkedSop(
     existing.sops,
@@ -431,7 +606,10 @@ resolver.define('linkConfluenceSop', async (req) => {
   if (!built.ok) {
     return { ok: false, error: built.error };
   }
-  await addLinkedSopToChange(issueKey, built.sop);
+  const updated = await addLinkedSopToChange(issueKey, built.sop);
+  if (updated) {
+    await syncJiraComplianceProperty(updated, await getLedger());
+  }
   return { ok: true, issueKey, sop: built.sop };
 });
 
@@ -441,43 +619,53 @@ resolver.define('runMcpToolPreview', async (req) => {
   const cloudId = typeof req.context?.cloudId === 'string' ? req.context.cloudId : undefined;
   const payload = { issueKey, context: { cloudId } };
   const t0 = Date.now();
+  const isGlobalTool =
+    toolName === 'run-fda-inspection-drill' ||
+    (toolName === 'verify-audit-chain' && !req.payload?.filterByIssue);
 
-  let output: unknown;
-  switch (toolName) {
-    case 'check-change-compliance':
-      output = await runCheckComplianceAction(payload);
-      break;
-    case 'get-blast-radius':
-      output = await runGetBlastRadiusAction(payload);
-      break;
-    case 'verify-audit-chain':
-      output = await runVerifyAuditChainAction({
-        issueKey: req.payload?.filterByIssue ? issueKey : undefined,
-      });
-      break;
-    case 'create-signoff-plan':
-      output = await runCreateSignoffPlanAction(payload);
-      break;
-    case 'run-fda-inspection-drill':
-      output = await runFdaDrillRovoAction({});
-      break;
-    default:
-      return {
-        ok: false,
-        error: `Unknown MCP tool "${toolName}". Valid tools: check-change-compliance, get-blast-radius, verify-audit-chain, create-signoff-plan, run-fda-inspection-drill.`,
-      };
+  try {
+    let output: unknown;
+    switch (toolName) {
+      case 'check-change-compliance':
+        output = await runCheckComplianceAction(payload);
+        break;
+      case 'get-blast-radius':
+        output = await runGetBlastRadiusAction(payload);
+        break;
+      case 'verify-audit-chain':
+        output = await runVerifyAuditChainAction({
+          issueKey: req.payload?.filterByIssue ? issueKey : undefined,
+        });
+        break;
+      case 'create-signoff-plan':
+        output = await runCreateSignoffPlanAction(payload);
+        break;
+      case 'run-fda-inspection-drill':
+        output = await runFdaDrillRovoAction({});
+        break;
+      default:
+        return {
+          ok: false,
+          error: `Unknown MCP tool "${toolName}". Valid tools: check-change-compliance, get-blast-radius, verify-audit-chain, create-signoff-plan, run-fda-inspection-drill.`,
+        };
+    }
+
+    return {
+      ok: true,
+      toolName,
+      mcpServer: 'tracevault-mcp-server',
+      appTag: 'trcvault',
+      actionVerb: 'GET',
+      issueKey: isGlobalTool ? undefined : issueKey,
+      latencyMs: Math.max(1, Date.now() - t0),
+      output,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
-
-  return {
-    ok: true,
-    toolName,
-    mcpServer: 'tracevault-mcp-server',
-    appTag: 'trcvault',
-    actionVerb: 'GET',
-    issueKey,
-    latencyMs: Math.max(1, Date.now() - t0),
-    output,
-  };
 });
 
 export const handler = resolver.getDefinitions();
@@ -509,33 +697,105 @@ export const validateReleaseTransition = async (event: {
       updated?: string;
     };
   };
-  transition?: { name?: string; to?: { name?: string } };
+  transition?: { name?: string; to?: { id?: string; name?: string; statusCategory?: { key?: string } } };
 }) => {
-  const issueKey = event?.issue?.key?.toUpperCase();
-  if (!issueKey) {
+  const issueKey = event?.issue?.key?.trim().toUpperCase();
+  if (!issueKey || !isValidIssueKey(issueKey)) {
     return { result: true };
   }
+
+  let labels = event?.issue?.fields?.labels ?? [];
+  let liveSummary = event?.issue?.fields?.summary;
+  let liveDescription = extractJiraDescriptionText(event?.issue?.fields?.description);
+  let liveUpdatedAt = event?.issue?.fields?.updated;
+  let toStatusName = event?.transition?.to?.name;
+  let toStatusCategoryKey = event?.transition?.to?.statusCategory?.key;
+
+  // In real Jira Cloud, workflowValidator events omit issue.fields and often only pass transition.to.id.
+  // Fetch authoritative live fields via app context so regulated labels & post-sign edits NEVER bypass!
+  if (!event?.issue?.fields) {
+    try {
+      const res = await api
+        .asApp()
+        .requestJira(route`/rest/api/3/issue/${issueKey}?fields=labels,summary,description,updated`);
+      if (res.ok) {
+        const body = (await res.json()) as {
+          fields?: {
+            labels?: string[];
+            summary?: string;
+            description?: unknown;
+            updated?: string;
+          };
+        };
+        labels = body.fields?.labels ?? labels;
+        liveSummary = body.fields?.summary ?? liveSummary;
+        liveDescription = extractJiraDescriptionText(body.fields?.description) ?? liveDescription;
+        liveUpdatedAt = body.fields?.updated ?? liveUpdatedAt;
+      }
+    } catch {
+      // Non-fatal in unit tests
+    }
+  }
+
+  if (!toStatusName && event?.transition?.to?.id) {
+    try {
+      const statusRes = await api
+        .asApp()
+        .requestJira(route`/rest/api/3/status/${event.transition.to.id}`);
+      if (statusRes.ok) {
+        const st = (await statusRes.json()) as {
+          name?: string;
+          statusCategory?: { key?: string };
+        };
+        toStatusName = st.name;
+        toStatusCategoryKey = st.statusCategory?.key ?? toStatusCategoryKey;
+      }
+    } catch {
+      // Non-fatal in unit tests
+    }
+  }
+
   const { changes, ledger } = await ensureInitialized();
+  const stored = changes[issueKey];
+  // Only pass liveUpdatedAt if substantive content changed so non-substantive Jira updates
+  // (comments/links) never falsely revoke a valid CLEARED signature during release transition.
+  const substantiveDrift =
+    stored &&
+    ((typeof liveSummary === 'string' && liveSummary.trim() !== '' && liveSummary !== stored.summary) ||
+      (typeof liveDescription === 'string' && liveDescription !== stored.description));
+
   return evaluateWorkflowTransition({
     issueKey,
     transitionName: event?.transition?.name,
-    toStatusName: event?.transition?.to?.name,
-    labels: event?.issue?.fields?.labels ?? [],
-    liveSummary: event?.issue?.fields?.summary,
-    liveDescription: extractJiraDescriptionText(event?.issue?.fields?.description),
-    liveUpdatedAt: event?.issue?.fields?.updated,
+    toStatusName,
+    toStatusCategoryKey,
+    labels,
+    liveSummary,
+    liveDescription,
+    liveUpdatedAt: substantiveDrift ? liveUpdatedAt : undefined,
     changes,
     ledger,
   });
 };
 
 // Live Compliance Sentinel (`avi:jira:updated:issue`):
-// Detects real-time edits on regulated Jira tickets, invalidates snapshot-bound e-signatures,
-// syncs Jira Issue Property (`tracevault.compliance`), and posts a 21 CFR Part 11 alert comment.
+// Detects real-time substantive edits on regulated Jira tickets, invalidates snapshot-bound
+// e-signatures, syncs `tracevault.compliance`, and posts a 21 CFR Part 11 alert comment.
+// Pure status transitions (e.g. moving CLEARED -> Done) or comments update jiraStatus WITHOUT
+// falsely revoking valid signatures!
 export const onIssueUpdated = async (event: {
-  issue?: { key?: string; fields?: { updated?: string; summary?: string; description?: unknown } };
+  issue?: {
+    key?: string;
+    fields?: {
+      updated?: string;
+      summary?: string;
+      description?: unknown;
+      status?: { name?: string };
+      components?: Array<{ name?: string }>;
+    };
+  };
 }) => {
-  const key = event?.issue?.key?.toUpperCase();
+  const key = event?.issue?.key?.trim().toUpperCase();
   if (!key) return;
   const existing = await getChange(key);
   if (!existing) return;
@@ -543,37 +803,31 @@ export const onIssueUpdated = async (event: {
   const ledger = await getLedger();
   const beforeReport = evaluateCompliance(existing, ledger);
 
+  const nextSummary = event.issue?.fields?.summary ?? existing.summary;
+  const nextDescription =
+    extractJiraDescriptionText(event.issue?.fields?.description) ?? existing.description;
+  const nextComponent = event.issue?.fields?.components?.[0]?.name ?? existing.component;
+  const nextStatus = event.issue?.fields?.status?.name ?? existing.jiraStatus;
+
+  const substantiveChanged =
+    nextSummary !== existing.summary ||
+    nextDescription !== existing.description ||
+    nextComponent !== existing.component;
+
   const updated = await saveChange({
     ...existing,
-    summary: event.issue?.fields?.summary ?? existing.summary,
-    description:
-      extractJiraDescriptionText(event.issue?.fields?.description) ?? existing.description,
-    lastModifiedAt: event.issue?.fields?.updated ?? new Date().toISOString(),
+    summary: nextSummary,
+    description: nextDescription,
+    component: nextComponent,
+    jiraStatus: nextStatus,
+    lastModifiedAt: substantiveChanged
+      ? toIsoUtc(event.issue?.fields?.updated)
+      : toIsoUtc(existing.lastModifiedAt),
   });
   const afterReport = evaluateCompliance(updated, ledger);
 
-  // 1. Sync Jira Issue Property so JQL & workflows reflect real-time compliance status
-  try {
-    await api
-      .asApp()
-      .requestJira(route`/rest/api/3/issue/${key}/properties/tracevault.compliance`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          verdict: afterReport.verdict,
-          complianceScore: afterReport.complianceScore,
-          passedCount: afterReport.passedCount,
-          totalGates: afterReport.gates.length,
-          staleSignatureCount: afterReport.staleSignatureCount,
-          snapshotHash: afterReport.currentSnapshotHash.slice(0, 16),
-          evaluatedAt: afterReport.evaluatedAt,
-        }),
-      });
-  } catch {
-    // Non-fatal in unit tests or restricted projects
-  }
+  await syncJiraComplianceProperty(updated, ledger);
 
-  // 2. Post automated 21 CFR Part 11 Sentinel Alert Comment when CLEARED regresses or signatures invalidate
   const regressedFromCleared = beforeReport.verdict === 'CLEARED' && afterReport.verdict !== 'CLEARED';
   const newlyInvalidatedSigs =
     afterReport.staleSignatureCount > beforeReport.staleSignatureCount;

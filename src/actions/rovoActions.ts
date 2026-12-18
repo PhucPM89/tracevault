@@ -49,6 +49,9 @@ async function resolveChange(
 
   if (deps.hydrateLive) {
     const enriched = await deps.hydrateLive(issueKey, existing, cloudId);
+    if (enriched.notFound || !enriched.change) {
+      throw new Error(`Change record ${issueKey} not found in TraceVault or Jira.`);
+    }
     if (!existing && enriched.liveJiraFound && deps.persistChange) {
       await deps.persistChange(enriched.change);
     }
@@ -87,6 +90,8 @@ export async function runCheckComplianceAction(
     passedGates: `${compliance.passedCount}/${compliance.gates.length}`,
     requiredIndependentSigners: compliance.requiredIndependentSigners,
     validIndependentSigners: compliance.validIndependentSigners,
+    staleSignatureCount: compliance.staleSignatureCount,
+    currentSnapshotHash: compliance.currentSnapshotHash,
     blockers: compliance.blockers,
     gates: compliance.gates.map((g) => ({
       gateId: g.gateId,
@@ -153,6 +158,7 @@ export async function runVerifyAuditChainAction(
       meaning: b.meaning,
       decision: b.decision,
       signedAt: b.signedAt,
+      changeSnapshotHashPrefix: b.changeSnapshotHash.slice(0, 16),
       blockHashPrefix: b.blockHash.slice(0, 16),
     })),
   };

@@ -6,36 +6,34 @@ export interface WorkflowValidatorResult {
   errorMessage?: string;
 }
 
-const RELEASE_TRANSITION_KEYWORDS = [
-  'done',
-  'release',
-  'released',
-  'deploy',
-  'deployed',
-  'prod',
-  'production',
-  'close',
-  'closed',
-  'approve',
-  'ship',
-  'complete',
-  'resolved',
-  'finish',
-  'live',
-  'publish',
-  'merge',
-];
+const RELEASE_WORD_REGEX =
+  /\b(done|release|released|deploy|deployed|prod|production|close|closed|ship|shipped|complete|completed|resolved|finish|finished|live|publish|published|merge|merged|approved)\b/i;
+
+const NON_RELEASE_REVIEW_REGEX =
+  /\b(awaiting|pending|request|ready\s+for|in\s+review|reopen|reopened|reject|rejected|cancel|canceled|cancelled|abandoned|backlog|to\s+do|in\s+progress)\b/i;
 
 export function isReleaseGatedTransition(
   transitionName?: string,
-  toStatusName?: string
+  toStatusName?: string,
+  toStatusCategoryKey?: string
 ): boolean {
-  const combined = `${transitionName ?? ''} ${toStatusName ?? ''}`.trim().toLowerCase();
+  if (toStatusCategoryKey && toStatusCategoryKey.toLowerCase() === 'done') {
+    const statusLower = (toStatusName ?? '').toLowerCase();
+    // Do not block moving a ticket to explicitly canceled/rejected/abandoned terminal states
+    if (/\b(cancel|canceled|cancelled|abandoned|rejected|won't\s+do|duplicate)\b/i.test(statusLower)) {
+      return false;
+    }
+    return true;
+  }
+  const combined = `${transitionName ?? ''} ${toStatusName ?? ''}`.trim();
   if (!combined) {
     // If Jira does not pass a transition/status name in validator context, enforce strictly.
     return true;
   }
-  return RELEASE_TRANSITION_KEYWORDS.some((kw) => combined.includes(kw));
+  if (NON_RELEASE_REVIEW_REGEX.test(combined) && !/\b(release|deploy|production|prod|ship|publish|merge)\b/i.test(combined)) {
+    return false;
+  }
+  return RELEASE_WORD_REGEX.test(combined);
 }
 
 /**
@@ -47,6 +45,7 @@ export function evaluateWorkflowTransition(params: {
   issueKey: string;
   transitionName?: string;
   toStatusName?: string;
+  toStatusCategoryKey?: string;
   labels?: string[];
   liveSummary?: string;
   liveDescription?: string;
@@ -74,7 +73,7 @@ export function evaluateWorkflowTransition(params: {
   }
 
   // Only block release/completion transitions; allow intermediate engineering transitions.
-  if (!isReleaseGatedTransition(params.transitionName, params.toStatusName)) {
+  if (!isReleaseGatedTransition(params.transitionName, params.toStatusName, params.toStatusCategoryKey)) {
     return { result: true };
   }
 

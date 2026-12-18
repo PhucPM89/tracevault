@@ -20,6 +20,13 @@ export interface AuditorEvidencePacket {
  * Generates an inspection-ready FDA 21 CFR Part 11 / ISO 13485 Auditor Evidence Packet
  * directly from deterministic gate verdicts, FMEA RPNs, SOP timestamps, and SHA-256 chain hashes.
  */
+function escCell(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\|/g, '\\|')
+    .replace(/\r?\n/g, ' ')
+    .trim();
+}
+
 export function buildAuditorEvidencePacket(params: {
   change: ChangeRecord;
   compliance: ComplianceReport;
@@ -37,9 +44,9 @@ export function buildAuditorEvidencePacket(params: {
     '',
     `- **Packet ID:** ${packetId}`,
     `- **Generated At (UTC):** ${generatedAt}`,
-    `- **Change Summary:** ${change.summary}`,
-    `- **Risk Classification:** ${change.riskClass} (${change.regulationPack.join(', ')})`,
-    `- **Author:** ${change.authorName} (${change.authorId})`,
+    `- **Change Summary:** ${escCell(change.summary)}`,
+    `- **Risk Classification:** ${escCell(change.riskClass)} (${escCell(change.regulationPack.join(', '))})`,
+    `- **Author:** ${escCell(change.authorName)} (${escCell(change.authorId)})`,
     `- **Release Verdict:** **${compliance.verdict}** (${compliance.passedCount}/${compliance.gates.length} gates passed, ${compliance.complianceScore}%)`,
     `- **Current Revision Snapshot Hash:** \`${compliance.currentSnapshotHash}\``,
     `- **Stale / Revoked Prior Signatures:** ${compliance.staleSignatureCount}`,
@@ -51,7 +58,7 @@ export function buildAuditorEvidencePacket(params: {
     '| Gate | Control | Standard | Status | Summary |',
     '|---|---|---|---|---|',
     ...compliance.gates.map(
-      (g) => `| ${g.gateId} | ${g.name} | ${g.regulationRef} | **${g.status}** | ${g.summary} |`
+      (g) => `| ${g.gateId} | ${escCell(g.name)} | ${escCell(g.regulationRef)} | **${g.status}** | ${escCell(g.summary)} |`
     ),
     '',
     '## 2. Controlled Confluence SOP Traceability',
@@ -63,7 +70,7 @@ export function buildAuditorEvidencePacket(params: {
           const sopTs = Date.parse(s.lastReviewedAt);
           const chTs = Date.parse(change.lastModifiedAt);
           const fresh = !Number.isNaN(sopTs) && !Number.isNaN(chTs) && sopTs >= chTs;
-          return `| ${s.id} | ${s.title} | v${s.version} | ${s.lastReviewedAt} | ${fresh ? 'CURRENT' : 'STALE DRIFT'} |`;
+          return `| ${escCell(s.id)} | ${escCell(s.title)} | v${s.version} | ${escCell(s.lastReviewedAt)} | ${fresh ? 'CURRENT' : 'STALE DRIFT'} |`;
         })
       : ['| — | No Confluence SOP linked | — | — | BLOCKER |']),
     '',
@@ -71,10 +78,12 @@ export function buildAuditorEvidencePacket(params: {
     '',
     '| Risk ID | Hazard | S×O×D (RPN) | Mitigated | Engineering Control |',
     '|---|---|---|---|---|',
-    ...change.fmeaRisks.map(
-      (r) =>
-        `| ${r.id} | ${r.hazard} | ${r.severity}×${r.occurrence}×${r.detection} = **${computeRpn(r)}** | ${r.mitigated ? 'YES' : 'NO'} | ${r.mitigationControl || 'NONE'} |`
-    ),
+    ...(change.fmeaRisks.length > 0
+      ? change.fmeaRisks.map(
+          (r) =>
+            `| ${escCell(r.id)} | ${escCell(r.hazard)} | ${r.severity}×${r.occurrence}×${r.detection} = **${computeRpn(r)}** | ${r.mitigated ? 'YES' : 'NO'} | ${escCell(r.mitigationControl || 'NONE')} |`
+        )
+      : ['| — | No FMEA hazard recorded | — | — | — |']),
     '',
     '## 4. 21 CFR Part 11 SHA-256 Electronic Signatures',
     '',
@@ -87,11 +96,15 @@ export function buildAuditorEvidencePacket(params: {
     lines.push('|---|---|---|---|---|---|---|');
     for (const b of issueBlocks) {
       const binding =
-        b.changeSnapshotHash === compliance.currentSnapshotHash
-          ? '**VALID (Bound)**'
-          : '**REVOKED (Snapshot Drift)**';
+        b.decision === 'REJECTED'
+          ? b.changeSnapshotHash === compliance.currentSnapshotHash
+            ? '**REJECTED**'
+            : '**REJECTED (Prior Rev)**'
+          : b.changeSnapshotHash === compliance.currentSnapshotHash
+            ? '**VALID (Bound)**'
+            : '**REVOKED (Snapshot Drift)**';
       lines.push(
-        `| #${b.index} | ${b.signerName} | ${b.signerRole} | ${b.meaning} | ${b.signedAt} | ${binding} | \`${b.blockHash.slice(0, 16)}...\` |`
+        `| #${b.index} | ${escCell(b.signerName)} | ${escCell(b.signerRole)} | ${escCell(b.meaning)} | ${escCell(b.signedAt)} | ${binding} | \`${b.blockHash.slice(0, 16)}...\` |`
       );
     }
   }

@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { toIsoUtc } from '../core/authoring';
 import { evaluateCompliance } from '../core/compliance';
 import { buildIndustryDataset, INDUSTRY_PACKS, type IndustryPackId } from '../core/industryPacks';
 import { appendSignatureBlock } from '../core/ledger';
@@ -31,11 +32,11 @@ interface JiraProjectSummary {
 
 /**
  * 1-Click Live Jira Provisioner for judges & regulated teams:
- * Discovers the site's first accessible Jira project (or uses `requestedProjectKey`),
- * creates 3 REAL Jira issues mirroring the FDA 21 CFR Part 11 scenarios
- * (Class III BLOCKED, Class II IN_REVIEW, Class III CLEARED), and registers them in
- * Forge KVS so live Jira edits trigger `avi:jira:updated:issue` SOP drift detection
- * and `jira:workflowValidator` release locks immediately.
+ * Phase 1: Creates 3 REAL Jira issues (BLOCKED, IN_REVIEW, CLEARED).
+ * Phase 2: Wires REAL Jira `Relates` links BEFORE reading final `fields.updated` so Jira's
+ *          link-induced timestamp bump never self-revokes the freshly signed CLEARED ticket!
+ * Phase 3: Reads final post-link `fields.updated` & `fields.status`, saves to KVS, signs
+ *          CLEARED ticket against exact final snapshot hash, and syncs `tracevault.compliance`.
  */
 export async function provisionLiveJiraDemoIssues(
   requestedProjectKey?: string,
@@ -43,36 +44,45 @@ export async function provisionLiveJiraDemoIssues(
   industryPack: IndustryPackId = 'medtech'
 ): Promise<LiveJiraProvisionResult> {
   try {
-    const projRes = await api
-      .asUser()
-      .requestJira(route`/rest/api/3/project/search?maxResults=10`);
+    let targetProject: JiraProjectSummary | null = null;
 
-    if (!projRes.ok) {
-      return {
-        ok: false,
-        industryPack,
-        linksCreated: 0,
-        created: [],
-        message: `Unable to list Jira projects (HTTP ${projRes.status}). Ensure at least one Jira project exists on this site.`,
-      };
+    if (requestedProjectKey && requestedProjectKey.trim()) {
+      const cleanKey = requestedProjectKey.trim().toUpperCase();
+      const singleRes = await api
+        .asUser()
+        .requestJira(route`/rest/api/3/project/${cleanKey}`);
+      if (singleRes.ok) {
+        const p = (await singleRes.json()) as JiraProjectSummary;
+        if (p?.key) targetProject = p;
+      }
     }
 
-    const projBody = (await projRes.json()) as { values?: JiraProjectSummary[] };
-    const projects = projBody.values ?? [];
-    if (projects.length === 0) {
-      return {
-        ok: false,
-        industryPack,
-        linksCreated: 0,
-        created: [],
-        message: 'No Jira projects found on this site. Create any Jira project first, then click Provision Live Jira Tickets.',
-      };
+    if (!targetProject) {
+      const projRes = await api
+        .asUser()
+        .requestJira(route`/rest/api/3/project/search?maxResults=50`);
+      if (!projRes.ok) {
+        return {
+          ok: false,
+          industryPack,
+          linksCreated: 0,
+          created: [],
+          message: `Unable to list Jira projects (HTTP ${projRes.status}). Ensure at least one Jira project exists on this site.`,
+        };
+      }
+      const projBody = (await projRes.json()) as { values?: JiraProjectSummary[] };
+      const projects = projBody.values ?? [];
+      if (projects.length === 0) {
+        return {
+          ok: false,
+          industryPack,
+          linksCreated: 0,
+          created: [],
+          message: 'No Jira projects found on this site. Create any Jira project first, then click Provision Live Jira Tickets.',
+        };
+      }
+      targetProject = projects[0];
     }
-
-    const targetProject =
-      (requestedProjectKey
-        ? projects.find((p) => p.key.toUpperCase() === requestedProjectKey.trim().toUpperCase())
-        : undefined) ?? projects[0];
 
     let issueTypeName = 'Task';
     try {
@@ -81,10 +91,18 @@ export async function provisionLiveJiraDemoIssues(
         .requestJira(route`/rest/api/3/project/${targetProject.key}`);
       if (metaRes.ok) {
         const meta = (await metaRes.json()) as {
-          issueTypes?: Array<{ name?: string; subtask?: boolean }>;
+          issueTypes?: Array<{ name?: string; subtask?: boolean; hierarchyLevel?: number }>;
         };
-        const standard = (meta.issueTypes ?? []).filter((t) => !t.subtask && t.name);
-        const taskType = standard.find((t) => t.name?.toLowerCase() === 'task');
+        const standard = (meta.issueTypes ?? []).filter(
+          (t) =>
+            !t.subtask &&
+            t.name &&
+            t.name.toLowerCase() !== 'epic' &&
+            (t.hierarchyLevel === undefined || t.hierarchyLevel === 0)
+        );
+        const taskType =
+          standard.find((t) => t.name?.toLowerCase() === 'task') ??
+          standard.find((t) => t.name?.toLowerCase() === 'story');
         issueTypeName = taskType?.name ?? standard[0]?.name ?? 'Task';
       }
     } catch {
@@ -116,11 +134,18 @@ export async function provisionLiveJiraDemoIssues(
       },
     ];
 
-    const created: ProvisionedJiraTicket[] = [];
-    let ledger = await getLedger();
+    // Phase 1: Create all 3 Jira issues first
+    const rawCreated: Array<{
+      item: (typeof templates)[number];
+      tpl: ChangeRecord;
+      liveKey: string;
+      createdSummary: string;
+      provisionedDescription: string;
+    }> = [];
 
     for (const item of templates) {
       const tpl = demo.changes[item.templateKey];
+      const createdSummary = `[TraceVault ${tpl.riskClass}] ${tpl.summary}`;
       const provisionedDescription = `${tpl.description} (Provisioned by TraceVault [${packMeta.label}]. Edit this issue to watch real-time 21 CFR Part 11 Stale-SOP Drift & Snapshot Signature Invalidation trigger automatically.)`;
       const createRes = await api.asUser().requestJira(route`/rest/api/3/issue`, {
         method: 'POST',
@@ -131,7 +156,7 @@ export async function provisionLiveJiraDemoIssues(
         body: JSON.stringify({
           fields: {
             project: { key: targetProject.key },
-            summary: `[TraceVault ${tpl.riskClass}] ${tpl.summary}`,
+            summary: createdSummary,
             issuetype: { name: issueTypeName },
             labels: item.labels,
             description: {
@@ -140,12 +165,7 @@ export async function provisionLiveJiraDemoIssues(
               content: [
                 {
                   type: 'paragraph',
-                  content: [
-                    {
-                      type: 'text',
-                      text: provisionedDescription,
-                    },
-                  ],
+                  content: [{ type: 'text', text: provisionedDescription }],
                 },
               ],
             },
@@ -156,29 +176,75 @@ export async function provisionLiveJiraDemoIssues(
       if (!createRes.ok) {
         const errText = await createRes.text();
         return {
-          ok: created.length > 0,
+          ok: false,
           industryPack,
           projectKey: targetProject.key,
           projectName: targetProject.name,
           linksCreated: 0,
-          created,
-          message: `Created ${created.length} tickets before Jira returned HTTP ${createRes.status}: ${errText.slice(0, 180)}`,
+          created: [],
+          message: `Created ${rawCreated.length} tickets before Jira returned HTTP ${createRes.status}: ${errText.slice(0, 180)}`,
         };
       }
 
       const createdJson = (await createRes.json()) as { key: string };
-      const liveKey = createdJson.key.toUpperCase();
-      const createdSummary = `[TraceVault ${tpl.riskClass}] ${tpl.summary}`;
+      rawCreated.push({
+        item,
+        tpl,
+        liveKey: createdJson.key.toUpperCase(),
+        createdSummary,
+        provisionedDescription,
+      });
+    }
+
+    // Phase 2: Wire REAL Jira Issue Links (`Relates`) BEFORE capturing final `fields.updated` & signing!
+    let linksCreated = 0;
+    if (rawCreated.length >= 2) {
+      const pairs: Array<[string, string]> = [
+        [rawCreated[0].liveKey, rawCreated[1].liveKey],
+        ...(rawCreated.length >= 3
+          ? [[rawCreated[1].liveKey, rawCreated[2].liveKey] as [string, string]]
+          : []),
+      ];
+      for (const [outwardKey, inwardKey] of pairs) {
+        try {
+          const linkRes = await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              type: { name: 'Relates' },
+              inwardIssue: { key: inwardKey },
+              outwardIssue: { key: outwardKey },
+            }),
+          });
+          if (linkRes.ok) linksCreated++;
+        } catch {
+          // Ignore if link type name differs on custom Jira site
+        }
+      }
+    }
+
+    // Phase 3: Read FINAL post-link `fields.updated` & `fields.status`, persist KVS, sign CLEARED ticket, sync property
+    const created: ProvisionedJiraTicket[] = [];
+    let ledger = await getLedger();
+
+    for (const entry of rawCreated) {
+      const { item, tpl, liveKey, createdSummary, provisionedDescription } = entry;
       let liveUpdatedIso = new Date().toISOString();
+      let liveStatus = tpl.jiraStatus;
+
       try {
         const readRes = await api
           .asUser()
           .requestJira(route`/rest/api/3/issue/${liveKey}?fields=updated,status`);
         if (readRes.ok) {
-          const readJson = (await readRes.json()) as { fields?: { updated?: string } };
+          const readJson = (await readRes.json()) as {
+            fields?: { updated?: string; status?: { name?: string } };
+          };
           if (readJson.fields?.updated) {
-            const p = Date.parse(readJson.fields.updated);
-            if (!Number.isNaN(p)) liveUpdatedIso = new Date(p).toISOString();
+            liveUpdatedIso = toIsoUtc(readJson.fields.updated);
+          }
+          if (readJson.fields?.status?.name) {
+            liveStatus = readJson.fields.status.name;
           }
         }
       } catch {
@@ -191,6 +257,7 @@ export async function provisionLiveJiraDemoIssues(
         issueKey: liveKey,
         summary: createdSummary,
         description: provisionedDescription,
+        jiraStatus: liveStatus,
         authorId:
           item.initialVerdict === 'BLOCKED' && currentUserAccountId
             ? currentUserAccountId
@@ -220,7 +287,7 @@ export async function provisionLiveJiraDemoIssues(
         }
       }
 
-      // Sync Jira Issue Property (`tracevault.compliance`) so JQL / Workflows can read verdict directly
+      // Sync Jira Issue Property (`tracevault.compliance`) so JQL / Workflows read live verdict
       try {
         const report = evaluateCompliance(liveRecord, ledger);
         await api
@@ -233,6 +300,7 @@ export async function provisionLiveJiraDemoIssues(
               complianceScore: report.complianceScore,
               passedCount: report.passedCount,
               totalGates: report.gates.length,
+              staleSignatureCount: report.staleSignatureCount,
               snapshotHash: report.currentSnapshotHash.slice(0, 16),
               industryPack,
               evaluatedAt: report.evaluatedAt,
@@ -252,33 +320,6 @@ export async function provisionLiveJiraDemoIssues(
     }
 
     await saveLedger(ledger);
-
-    // Wire REAL Jira Issue Links (`Relates`) across the 3 created tickets for live Teamwork Graph / Blast Radius edges
-    let linksCreated = 0;
-    if (created.length >= 2) {
-      const pairs: Array<[string, string]> = [
-        [created[0].liveKey, created[1].liveKey],
-        ...(created.length >= 3 ? [[created[1].liveKey, created[2].liveKey] as [string, string]] : []),
-      ];
-      for (const [outwardKey, inwardKey] of pairs) {
-        try {
-          const linkRes = await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              type: { name: 'Relates' },
-              inwardIssue: { key: inwardKey },
-              outwardIssue: { key: outwardKey },
-            }),
-          });
-          if (linkRes.ok) {
-            linksCreated++;
-          }
-        } catch {
-          // Ignore if link type name differs on custom Jira site
-        }
-      }
-    }
 
     return {
       ok: true,
