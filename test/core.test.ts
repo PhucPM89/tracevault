@@ -584,3 +584,51 @@ test('TV-R3-CRIT-2: parseValidatedSignerRole blocks bogus enum injection while p
   assert.equal(parseValidatedSignerRole(''), null);
   assert.equal(parseValidatedSignerRole(12345), null);
 });
+
+test('TV-R5-CRIT-1: Single reviewer cannot double-sign / role-hop on the same snapshot to forge Class III dual-role quorum', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med401 = structuredClone(changes['MED-401']);
+  med401.sops[0].lastReviewedAt = '2026-12-02T10:00:00.000Z';
+  med401.fmeaRisks[0].mitigated = true;
+  med401.fmeaRisks[0].mitigationControl = 'Dual-ADC clamp verified';
+  med401.qaEvidence[1].status = 'Verified';
+  for (const s of med401.stakeholders) s.acknowledgedAt = '2026-12-02T11:00:00.000Z';
+
+  let chain = [...ledger];
+  const s1 = appendSignatureBlock(chain, {
+    change: med401,
+    signerId: 'usr-bob-qa',
+    signerName: 'Bob QA',
+    signerRole: 'QA_LEAD',
+    meaning: 'QA Approval',
+    decision: 'APPROVED',
+    rationale: 'Tests verified',
+  });
+  assert.equal(s1.ok, true);
+  chain = s1.ledger;
+
+  // Bob attempts to sign a SECOND time on the same snapshot claiming REGULATORY_AFFAIRS role -> BLOCKED!
+  const hopAttempt = appendSignatureBlock(chain, {
+    change: med401,
+    signerId: 'usr-bob-qa',
+    signerName: 'Bob QA',
+    signerRole: 'REGULATORY_AFFAIRS',
+    meaning: 'Role-hopped Regulatory Approval',
+    decision: 'APPROVED',
+    rationale: 'Trying to forge 2nd distinct role alone',
+  });
+  assert.equal(hopAttempt.ok, false);
+  assert.match(hopAttempt.error ?? '', /Duplicate-Signer violation/i);
+});
+
+test('TV-R5-MED-1: FDA 483 drill passes 6/6 even when switched to Aerospace pack with zero CLEARED live records', () => {
+  const aeroPack = INDUSTRY_PACKS.find((p) => p.id === 'aerospace')!;
+  const aero = buildIndustryDataset('aerospace');
+  // Mutate the CLEARED aerospace record so NO record in aerospace pack is CLEARED
+  const clearedKey = aeroPack.sampleKeys[2];
+  aero.changes[clearedKey].summary += ' [drifted]';
+  const report = runFdaInspectionSimulator(aero.changes, aero.ledger);
+  assert.equal(report.overallGrade, 'AUDIT-READY');
+  assert.equal(report.vectorsTested, 6);
+  assert.equal(report.vectorsBlocked, 6);
+});

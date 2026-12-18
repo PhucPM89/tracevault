@@ -187,11 +187,27 @@ resolver.define('markSopReviewed', async (req) => {
 
 resolver.define('mitigateRisk', async (req) => {
   const issueKey = extractContextIssueKey(req);
+  const ctxUser = extractContextUser(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, riskId: '' };
+  }
   const riskId = String(req.payload?.riskId ?? '');
-  const mitigationControl = String(
-    req.payload?.mitigationControl ??
-      'Independent dual-ADC hardware clamp + software watchdog verified via regression suite'
-  );
+  const rawControl =
+    typeof req.payload?.mitigationControl === 'string' ? req.payload.mitigationControl.trim() : '';
+  // On live non-demo Jira tickets, NEVER fabricate fake MedTech mitigation text when none was supplied!
+  if (!existing.isDemoRecord && rawControl.length < 8) {
+    return {
+      ok: false,
+      error:
+        'ISO 14971 Mitigation Control Required: live regulated changes require an explicit engineering control description (>= 8 chars).',
+      issueKey,
+      riskId,
+    };
+  }
+  const mitigationControl =
+    rawControl ||
+    'Independent dual-ADC hardware clamp + software watchdog verified via regression suite';
   const updated = await verifyFmeaMitigation(issueKey, riskId, mitigationControl);
   return { ok: Boolean(updated), issueKey, riskId };
 });

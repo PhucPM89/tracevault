@@ -44,11 +44,15 @@ export function runFdaInspectionSimulator(
     Object.values(changes).find((c) => evaluateCompliance(c, ledger).verdict === 'BLOCKED') ??
     demo.changes['MED-401'];
 
-  // Pick a Cleared candidate for drift injection (prefer MED-403, otherwise demo MED-403)
-  const clearedRecord: ChangeRecord =
-    changes['MED-403'] ??
-    Object.values(changes).find((c) => evaluateCompliance(c, ledger).verdict === 'CLEARED') ??
-    demo.changes['MED-403'];
+  // Pick a Cleared candidate + matching ledger pair so switching Industry Packs (Aerospace/FinTech)
+  // or mutating live records NEVER mismatches `clearedRecord` against a foreign ledger!
+  const liveCleared =
+    (changes['MED-403'] && evaluateCompliance(changes['MED-403'], ledger).verdict === 'CLEARED'
+      ? changes['MED-403']
+      : Object.values(changes).find((c) => evaluateCompliance(c, ledger).verdict === 'CLEARED')) ??
+    null;
+  const clearedRecord: ChangeRecord = liveCleared ?? demo.changes['MED-403'];
+  const clearedLedger: ESignatureBlock[] = liveCleared ? ledger : demo.ledger;
 
   const vectors: AdversarialVectorResult[] = [];
 
@@ -83,7 +87,7 @@ export function runFdaInspectionSimulator(
     ...clearedRecord,
     lastModifiedAt: new Date(latestSopTs + 60_000).toISOString(),
   };
-  const driftReport = evaluateCompliance(driftedClone, ledger);
+  const driftReport = evaluateCompliance(driftedClone, clearedLedger);
   const g2 = driftReport.gates.find((g) => g.gateId === 'G2');
   const driftCaught = g2?.status === 'FAIL' && driftReport.verdict !== 'CLEARED';
   vectors.push({
@@ -115,7 +119,7 @@ export function runFdaInspectionSimulator(
       },
     ],
   };
-  const hazardReport = evaluateCompliance(hazardClone, ledger);
+  const hazardReport = evaluateCompliance(hazardClone, clearedLedger);
   const g3 = hazardReport.gates.find((g) => g.gateId === 'G3');
   const hazardCaught = g3?.status === 'FAIL' && hazardReport.verdict === 'BLOCKED';
   vectors.push({
@@ -172,7 +176,7 @@ export function runFdaInspectionSimulator(
     ...clearedRecord,
     summary: `${clearedRecord.summary} [SILENT POST-SIGN EDIT]`,
   };
-  const silentReport = evaluateCompliance(silentMutated, ledger);
+  const silentReport = evaluateCompliance(silentMutated, clearedLedger);
   const snapshotCaught =
     silentReport.verdict === 'BLOCKED' &&
     silentReport.staleSignatureCount > 0 &&

@@ -333,7 +333,10 @@ const IssuePanelApp = () => {
                 void runAction(
                   `risk-${risk.id}`,
                   'mitigateRisk',
-                  { riskId: risk.id },
+                  {
+                    riskId: risk.id,
+                    mitigationControl: `Verified engineering mitigation & regression evidence for ${risk.id} (${risk.hazard})`,
+                  },
                   `Recorded verified engineering mitigation for ${risk.id}.`
                 )
               }

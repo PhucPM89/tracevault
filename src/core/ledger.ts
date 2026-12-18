@@ -198,6 +198,27 @@ export function appendSignatureBlock(
     };
   }
 
+  const targetSnapshotHash = input.overrideSnapshotHash ?? computeChangeSnapshotHash(input.change);
+
+  // Audit Round-5 (TV-R5-CRIT-1): Prevent single signer from role-hopping / double-signing
+  // the exact same revision snapshot to forge multi-role Class III quorum alone!
+  if (input.decision === 'APPROVED') {
+    const dupApproval = existingLedger.find(
+      (b) =>
+        b.issueKey === input.change.issueKey &&
+        b.decision === 'APPROVED' &&
+        b.signerId === input.signerId &&
+        b.changeSnapshotHash === targetSnapshotHash
+    );
+    if (dupApproval) {
+      return {
+        ok: false,
+        error: `21 CFR Part 11 Duplicate-Signer violation: "${input.signerName}" (${input.signerId}) has already approved this revision snapshot as ${dupApproval.signerRole}. An independent second reviewer is required.`,
+        ledger: existingLedger,
+      };
+    }
+  }
+
   if (!input.meaning.trim() || !input.rationale.trim()) {
     return {
       ok: false,
@@ -217,7 +238,7 @@ export function appendSignatureBlock(
     decision: input.decision,
     rationale: input.rationale.trim(),
     signedAt: input.signedAt ?? new Date().toISOString(),
-    changeSnapshotHash: input.overrideSnapshotHash ?? computeChangeSnapshotHash(input.change),
+    changeSnapshotHash: targetSnapshotHash,
     prevHash: prevBlock ? prevBlock.blockHash : GENESIS_HASH,
   };
 
