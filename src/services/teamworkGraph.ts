@@ -149,8 +149,9 @@ async function queryTeamworkGraph(issueAri: string): Promise<{
       const node = edge.node;
       if (!node?.id) continue;
       edgeCount++;
+      const normalizedSopId = node.id.startsWith('CONF-') ? node.id : `CONF-${node.id}`;
       sops.push({
-        id: node.id,
+        id: normalizedSopId,
         title: node.title ?? `Confluence SOP ${node.id}`,
         spaceKey: 'QMS',
         version: 1,
@@ -384,10 +385,23 @@ export async function hydrateChangeFromAtlassian(
   };
 }
 
-function dedupeById<T extends { id: string }>(items: T[]): T[] {
-  const map = new Map<string, T>();
+function dedupeById(items: LinkedSop[]): LinkedSop[] {
+  const map = new Map<string, LinkedSop>();
   for (const item of items) {
-    map.set(item.id, item);
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+      continue;
+    }
+    const prevTs = Date.parse(prev.lastReviewedAt) || 0;
+    const nextTs = Date.parse(item.lastReviewedAt) || 0;
+    map.set(item.id, {
+      ...prev,
+      ...item,
+      version: Math.max(prev.version, item.version),
+      lastReviewedAt: prevTs >= nextTs ? prev.lastReviewedAt : item.lastReviewedAt,
+      reviewedBy: prevTs >= nextTs ? prev.reviewedBy : item.reviewedBy,
+    });
   }
   return Array.from(map.values());
 }
@@ -395,7 +409,18 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
 function dedupeStakeholders(items: StakeholderNode[]): StakeholderNode[] {
   const map = new Map<string, StakeholderNode>();
   for (const item of items) {
-    map.set(item.accountId, item);
+    const prev = map.get(item.accountId);
+    if (!prev) {
+      map.set(item.accountId, item);
+      continue;
+    }
+    // Never wipe an existing acknowledgment timestamp when Teamwork Graph re-hydrates the same owner.
+    map.set(item.accountId, {
+      ...prev,
+      ...item,
+      requiresAck: prev.requiresAck || item.requiresAck,
+      acknowledgedAt: prev.acknowledgedAt ?? item.acknowledgedAt,
+    });
   }
   return Array.from(map.values());
 }

@@ -32,29 +32,66 @@ export function sha256Hex(input: string): string {
   return createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
+export function resolveAuthorizedSignerId(
+  change: Pick<ChangeRecord, 'isDemoRecord'>,
+  authenticatedAccountId: string,
+  requestedSignerId?: string
+): string {
+  // On live regulated Jira records, ALWAYS enforce the Atlassian Forge authenticated accountId.
+  // Demo persona switching is permitted strictly on seeded demo sandbox records (`isDemoRecord === true`).
+  if (!change.isDemoRecord) {
+    return authenticatedAccountId;
+  }
+  if (typeof requestedSignerId === 'string' && requestedSignerId.trim()) {
+    return requestedSignerId.trim();
+  }
+  return authenticatedAccountId;
+}
+
 export function computeChangeSnapshotHash(change: ChangeRecord): string {
   const snapshot = {
     issueKey: change.issueKey,
     summary: change.summary,
+    description: change.description,
     riskClass: change.riskClass,
     authorId: change.authorId,
     component: change.component,
     lastModifiedAt: change.lastModifiedAt,
-    sops: change.sops.map((s) => ({
-      id: s.id,
-      version: s.version,
-      lastReviewedAt: s.lastReviewedAt,
-    })),
-    fmeaRisks: change.fmeaRisks.map((r) => ({
-      id: r.id,
-      rpn: r.severity * r.occurrence * r.detection,
-      mitigated: r.mitigated,
-      mitigationControl: r.mitigationControl,
-    })),
-    qaEvidence: change.qaEvidence.map((q) => ({
-      id: q.id,
-      status: q.status,
-    })),
+    sops: [...change.sops]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        version: s.version,
+        lastReviewedAt: s.lastReviewedAt,
+      })),
+    fmeaRisks: [...change.fmeaRisks]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((r) => ({
+        id: r.id,
+        hazard: r.hazard,
+        severity: r.severity,
+        occurrence: r.occurrence,
+        detection: r.detection,
+        rpn: r.severity * r.occurrence * r.detection,
+        mitigated: r.mitigated,
+        mitigationControl: r.mitigationControl,
+      })),
+    qaEvidence: [...change.qaEvidence]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((q) => ({
+        id: q.id,
+        title: q.title,
+        status: q.status,
+      })),
+    stakeholders: [...change.stakeholders]
+      .sort((a, b) => a.accountId.localeCompare(b.accountId))
+      .map((st) => ({
+        accountId: st.accountId,
+        role: st.role,
+        requiresAck: st.requiresAck,
+        acknowledgedAt: st.acknowledgedAt ?? null,
+      })),
   };
   return sha256Hex(canonicalSerialize(snapshot));
 }
@@ -72,6 +109,8 @@ export interface AppendSignatureInput {
   decision: 'APPROVED' | 'REJECTED';
   rationale: string;
   signedAt?: string;
+  /** Preserves original snapshot hash when re-linking immutable historical blocks during demo pack switch. */
+  overrideSnapshotHash?: string;
 }
 
 export interface AppendSignatureOutcome {
@@ -126,7 +165,7 @@ export function appendSignatureBlock(
     decision: input.decision,
     rationale: input.rationale.trim(),
     signedAt: input.signedAt ?? new Date().toISOString(),
-    changeSnapshotHash: computeChangeSnapshotHash(input.change),
+    changeSnapshotHash: input.overrideSnapshotHash ?? computeChangeSnapshotHash(input.change),
     prevHash: prevBlock ? prevBlock.blockHash : GENESIS_HASH,
   };
 

@@ -43,6 +43,9 @@ export function evaluateWorkflowTransition(params: {
   transitionName?: string;
   toStatusName?: string;
   labels?: string[];
+  liveSummary?: string;
+  liveDescription?: string;
+  liveUpdatedAt?: string;
   changes: Record<string, ChangeRecord>;
   ledger: ESignatureBlock[];
 }): WorkflowValidatorResult {
@@ -77,7 +80,30 @@ export function evaluateWorkflowTransition(params: {
     };
   }
 
-  const report = evaluateCompliance(record, params.ledger);
+  // Close async avi:jira:updated:issue race window: overlay live Jira event fields directly
+  // onto the stored KVS record so a post-approval edit followed immediately by "Done" ALWAYS
+  // triggers 21 CFR 11.70 snapshot drift invalidation!
+  const normalizedLiveUpdated = (() => {
+    if (!params.liveUpdatedAt) return undefined;
+    const parsed = Date.parse(params.liveUpdatedAt);
+    return Number.isNaN(parsed) ? params.liveUpdatedAt : new Date(parsed).toISOString();
+  })();
+  const effectiveRecord: ChangeRecord = {
+    ...record,
+    summary:
+      typeof params.liveSummary === 'string' && params.liveSummary.trim()
+        ? params.liveSummary
+        : record.summary,
+    description:
+      typeof params.liveDescription === 'string' ? params.liveDescription : record.description,
+    lastModifiedAt:
+      normalizedLiveUpdated &&
+      (Date.parse(normalizedLiveUpdated) || 0) > (Date.parse(record.lastModifiedAt) || 0)
+        ? normalizedLiveUpdated
+        : record.lastModifiedAt,
+  };
+
+  const report = evaluateCompliance(effectiveRecord, params.ledger);
   if (report.verdict === 'CLEARED') {
     return { result: true };
   }

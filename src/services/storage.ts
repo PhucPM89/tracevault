@@ -80,39 +80,48 @@ export async function seedDemoScenario(
   industryPack: IndustryPackId;
 }> {
   const demo = buildIndustryDataset(industryPack);
-  const existing = resetAll ? {} : await getAllChanges();
+  const existing = await getAllChanges();
+  // FDA 21 CFR Part 11.10(e) Immutable Audit Retention: NEVER wipe live non-demo Jira records
+  // or live e-signatures, even when resetting demo sandbox scenarios (`resetAll = true`).
+  const preservedLiveChanges: Record<string, ChangeRecord> = {};
+  for (const [k, rec] of Object.entries(existing)) {
+    if (!rec.isDemoRecord) {
+      preservedLiveChanges[k] = rec;
+    } else if (!resetAll) {
+      preservedLiveChanges[k] = rec;
+    }
+  }
   const merged: Record<string, ChangeRecord> = {
-    ...existing,
+    ...preservedLiveChanges,
     ...demo.changes,
   };
 
-  let nextLedger: ESignatureBlock[];
-  if (resetAll) {
-    nextLedger = demo.ledger;
-  } else {
-    // Preserve live non-demo signatures when switching industry packs so live Jira tickets stay intact
-    const existingLedger = await getLedger();
-    const liveSigs = existingLedger.filter((b) => existing[b.issueKey] && !existing[b.issueKey].isDemoRecord);
-    let rebuilt: ESignatureBlock[] = [...demo.ledger];
-    for (const sig of liveSigs) {
-      const liveRec = merged[sig.issueKey];
-      if (!liveRec) continue;
-      const res = appendSignatureBlock(rebuilt, {
-        change: liveRec,
-        signerId: sig.signerId,
-        signerName: sig.signerName,
-        signerRole: sig.signerRole,
-        meaning: sig.meaning,
-        decision: sig.decision,
-        rationale: sig.rationale,
-        signedAt: sig.signedAt,
-      });
-      if (res.ok) {
-        rebuilt = res.ledger;
-      }
+  // Preserve live non-demo signatures with their EXACT original `changeSnapshotHash` so an
+  // invalidated/revoked live signature can NEVER be re-forged onto a mutated revision!
+  const existingLedger = await getLedger();
+  const liveSigs = existingLedger.filter(
+    (b) => preservedLiveChanges[b.issueKey] && !preservedLiveChanges[b.issueKey].isDemoRecord
+  );
+  let rebuilt: ESignatureBlock[] = [...demo.ledger];
+  for (const sig of liveSigs) {
+    const liveRec = merged[sig.issueKey];
+    if (!liveRec) continue;
+    const res = appendSignatureBlock(rebuilt, {
+      change: liveRec,
+      signerId: sig.signerId,
+      signerName: sig.signerName,
+      signerRole: sig.signerRole,
+      meaning: sig.meaning,
+      decision: sig.decision,
+      rationale: sig.rationale,
+      signedAt: sig.signedAt,
+      overrideSnapshotHash: sig.changeSnapshotHash,
+    });
+    if (res.ok) {
+      rebuilt = res.ledger;
     }
-    nextLedger = rebuilt;
   }
+  const nextLedger = rebuilt;
 
   await kvs.set(CHANGES_INDEX_KEY, merged);
   await kvs.set(LEDGER_KEY, nextLedger);

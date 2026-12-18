@@ -47,7 +47,11 @@ export function evaluateCompliance(
   const approvedSigs = issueSignatures.filter((b) => b.decision === 'APPROVED');
   const freshApprovedSigs = approvedSigs.filter((s) => s.changeSnapshotHash === currentSnapshotHash);
   const staleApprovedSigs = approvedSigs.filter((s) => s.changeSnapshotHash !== currentSnapshotHash);
-  const rejectedSigs = issueSignatures.filter((b) => b.decision === 'REJECTED');
+  // Scope active rejections to the CURRENT revision snapshot so remediating a change to a new
+  // revision snapshot allows re-review instead of permanently bricking the ticket.
+  const rejectedSigs = issueSignatures.filter(
+    (b) => b.decision === 'REJECTED' && b.changeSnapshotHash === currentSnapshotHash
+  );
 
   // --- G1: Separation of Duties & Cryptographic Snapshot-Bound Sign-Off (21 CFR 11.10(g) / 11.70) ---
   const selfApprovals = approvedSigs.filter((s) => s.signerId === change.authorId);
@@ -102,12 +106,19 @@ export function evaluateCompliance(
   // --- G2: Stale-SOP Drift Detection (ISO 13485 §4.2.4 / Document Control) ---
   const changeTs = parseTimestamp(change.lastModifiedAt);
   const g2Findings: string[] = [];
+  if (changeTs <= 0) {
+    g2Findings.push(`Invalid or missing change lastModifiedAt timestamp ("${change.lastModifiedAt}").`);
+  }
   if (change.sops.length === 0) {
     g2Findings.push('No controlled Confluence SOP linked to this regulated change.');
   }
   for (const sop of change.sops) {
     const sopTs = parseTimestamp(sop.lastReviewedAt);
-    if (sopTs < changeTs) {
+    if (sopTs <= 0) {
+      g2Findings.push(
+        `Invalid SOP review timestamp on "${sop.title}" (v${sop.version}): "${sop.lastReviewedAt}".`
+      );
+    } else if (changeTs > 0 && sopTs < changeTs) {
       g2Findings.push(
         `Stale SOP "${sop.title}" (v${sop.version}): last reviewed ${sop.lastReviewedAt} predates change update ${change.lastModifiedAt}.`
       );
@@ -128,6 +139,19 @@ export function evaluateCompliance(
   // --- G3: FMEA Risk Priority Number (RPN) Mitigation (ISO 14971) ---
   const g3Findings: string[] = [];
   for (const risk of change.fmeaRisks) {
+    const validFactors =
+      Number.isFinite(risk.severity) &&
+      Number.isFinite(risk.occurrence) &&
+      Number.isFinite(risk.detection) &&
+      risk.severity >= 1 &&
+      risk.occurrence >= 1 &&
+      risk.detection >= 1;
+    if (!validFactors) {
+      g3Findings.push(
+        `Malformed FMEA factors on ${risk.id} "${risk.hazard}" (S=${risk.severity}, O=${risk.occurrence}, D=${risk.detection}).`
+      );
+      continue;
+    }
     const rpn = computeRpn(risk);
     if (rpn >= FMEA_RPN_THRESHOLD) {
       if (!risk.mitigated || !risk.mitigationControl.trim()) {

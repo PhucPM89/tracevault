@@ -147,10 +147,9 @@ modules:
       name: Run FDA 483 Adversarial Inspection Drill
       function: rovo-fda-drill
       actionVerb: GET
-      description: Runs a non-destructive 5-vector FDA 483 / ISO 13485 adversarial
-        attack simulation (SoD bypass, SOP drift, unmitigated RPN=180 hazard,
-        1-byte ledger tamper, and workflow release bypass) and returns
-        deterministic proof of enforcement.
+      description: Runs a non-destructive 6-vector FDA 483 / ISO 13485 adversarial
+        drill (SoD, SOP drift, RPN=180, ledger tamper, workflow lock, and snapshot
+        drift) returning deterministic enforcement proof.
 
   trigger:
     - key: tracevault-issue-updated

@@ -20,7 +20,9 @@ import { buildIndustryDataset, INDUSTRY_PACKS } from '../src/core/industryPacks'
 import {
   appendSignatureBlock,
   canonicalSerialize,
+  computeChangeSnapshotHash,
   GENESIS_HASH,
+  resolveAuthorizedSignerId,
   simulateTamperDetection,
   verifyLedgerChain,
 } from '../src/core/ledger';
@@ -369,4 +371,179 @@ test('All 3 Specialized Industry Regulation Packs (MedTech, Aerospace, FinTech) 
     assert.equal(evaluateCompliance(ds.changes[kReview], ds.ledger).verdict, 'IN_REVIEW');
     assert.equal(evaluateCompliance(ds.changes[kCleared], ds.ledger).verdict, 'CLEARED');
   }
+});
+
+test('TV-CRIT-1: resolveAuthorizedSignerId strictly enforces Forge accountId on live records (zero SoD spoofing)', () => {
+  const liveChange = { isDemoRecord: false };
+  assert.equal(
+    resolveAuthorizedSignerId(liveChange, 'acct-author-1', 'acct-spoofed-qa'),
+    'acct-author-1'
+  );
+  // Seeded demo sandbox still allows judge persona simulation
+  const demoChange = { isDemoRecord: true };
+  assert.equal(
+    resolveAuthorizedSignerId(demoChange, 'acct-judge-1', 'usr-qa-lead'),
+    'usr-qa-lead'
+  );
+});
+
+test('TV-CRIT-2: overrideSnapshotHash preserves revoked snapshot hash (prevents Industry Pack whitewashing)', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med403 = structuredClone(changes['MED-403']);
+  const origHash = computeChangeSnapshotHash(med403);
+  const origSigs = ledger.filter((b) => b.issueKey === 'MED-403');
+  assert.equal(origSigs.length, 2);
+  assert.equal(origSigs[0].changeSnapshotHash, origHash);
+
+  // Mutate live record AFTER sign-off
+  med403.description = `${med403.description} [UNAUTHORIZED POST-SIGN DRIFT]`;
+  const mutatedHash = computeChangeSnapshotHash(med403);
+  assert.notEqual(mutatedHash, origHash);
+
+  // Re-link historical signatures using overrideSnapshotHash (as seedDemoScenario now does)
+  let rebuilt: typeof ledger = [];
+  for (const sig of origSigs) {
+    const res = appendSignatureBlock(rebuilt, {
+      change: med403,
+      signerId: sig.signerId,
+      signerName: sig.signerName,
+      signerRole: sig.signerRole,
+      meaning: sig.meaning,
+      decision: sig.decision,
+      rationale: sig.rationale,
+      signedAt: sig.signedAt,
+      overrideSnapshotHash: sig.changeSnapshotHash,
+    });
+    assert.equal(res.ok, true);
+    rebuilt = res.ledger;
+  }
+  assert.equal(verifyLedgerChain(rebuilt).intact, true);
+  // Signatures MUST remain REVOKED / STALE against mutated record!
+  const report = evaluateCompliance(med403, rebuilt);
+  assert.equal(report.verdict, 'BLOCKED');
+  assert.equal(report.staleSignatureCount, 2);
+  assert.equal(report.validIndependentSigners, 0);
+});
+
+test('TV-CRIT-3a: computeChangeSnapshotHash catches silent edits to description, stakeholders, and FMEA S/O/D factors with identical RPN', () => {
+  const { changes } = buildMedTechDemoDataset();
+  const base = structuredClone(changes['MED-403']);
+  const h0 = computeChangeSnapshotHash(base);
+
+  const descMutated = structuredClone(base);
+  descMutated.description += ' [silent edit]';
+  assert.notEqual(computeChangeSnapshotHash(descMutated), h0);
+
+  const stakeholderMutated = structuredClone(base);
+  stakeholderMutated.stakeholders[0].acknowledgedAt = undefined;
+  assert.notEqual(computeChangeSnapshotHash(stakeholderMutated), h0);
+
+  // Same RPN product (4*2*5 = 40 vs 8*1*5 = 40) MUST still change snapshot hash!
+  const sodBase = structuredClone(base);
+  sodBase.fmeaRisks = [
+    {
+      id: 'R-SOD',
+      hazard: 'Battery thermal',
+      failureMode: 'Drift',
+      severity: 4,
+      occurrence: 2,
+      detection: 5,
+      mitigated: true,
+      mitigationControl: 'Clamp',
+    },
+  ];
+  const sodSwapped = structuredClone(sodBase);
+  sodSwapped.fmeaRisks[0].severity = 8;
+  sodSwapped.fmeaRisks[0].occurrence = 1;
+  assert.equal(computeRpn(sodBase.fmeaRisks[0]), computeRpn(sodSwapped.fmeaRisks[0]));
+  assert.notEqual(computeChangeSnapshotHash(sodBase), computeChangeSnapshotHash(sodSwapped));
+});
+
+test('TV-CRIT-3b: Rejection blocks current snapshot but remediated new revision can achieve CLEARED (no permanent brick)', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const med402 = structuredClone(changes['MED-402']);
+  let chain = [...ledger];
+
+  // Reviewer rejects snapshot v1 -> BLOCKED
+  const rej = appendSignatureBlock(chain, {
+    change: med402,
+    signerId: 'usr-qa-lead',
+    signerName: 'QA Lead',
+    signerRole: 'QA_LEAD',
+    meaning: 'Rejected pending fix',
+    decision: 'REJECTED',
+    rationale: 'Missing encryption key rotation note.',
+  });
+  assert.equal(rej.ok, true);
+  chain = rej.ledger;
+  assert.equal(evaluateCompliance(med402, chain).verdict, 'BLOCKED');
+
+  // Engineer updates description to v2 and reviewer approves v2 -> CLEARED!
+  med402.description += ' Added AES-256-GCM key rotation specification.';
+  const appr = appendSignatureBlock(chain, {
+    change: med402,
+    signerId: 'usr-qa-lead',
+    signerName: 'QA Lead',
+    signerRole: 'QA_LEAD',
+    meaning: 'QA Approval v2',
+    decision: 'APPROVED',
+    rationale: 'Verified updated specification.',
+  });
+  assert.equal(appr.ok, true);
+  chain = appr.ledger;
+  assert.equal(evaluateCompliance(med402, chain).verdict, 'CLEARED');
+});
+
+test('TV-CRIT-3c: Gate G2 and G3 fail closed on invalid/malformed timestamps and FMEA factors', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  const badTs = structuredClone(changes['MED-403']);
+  badTs.lastModifiedAt = 'not-a-timestamp';
+  badTs.sops[0].lastReviewedAt = 'also-invalid';
+  const tsRep = evaluateCompliance(badTs, ledger);
+  assert.equal(tsRep.gates.find((g) => g.gateId === 'G2')?.status, 'FAIL');
+  assert.equal(tsRep.verdict, 'BLOCKED');
+
+  const badFmea = structuredClone(changes['MED-403']);
+  badFmea.fmeaRisks[0].severity = 0;
+  const fmeaRep = evaluateCompliance(badFmea, ledger);
+  assert.equal(fmeaRep.gates.find((g) => g.gateId === 'G3')?.status, 'FAIL');
+  assert.equal(fmeaRep.verdict, 'BLOCKED');
+});
+
+test('TV-HIGH-1: Workflow Validator closes async trigger race window via live Jira event fields', () => {
+  const { changes, ledger } = buildMedTechDemoDataset();
+  // Stored KVS MED-403 is CLEARED
+  assert.equal(
+    evaluateWorkflowTransition({
+      issueKey: 'MED-403',
+      transitionName: 'Release to Production',
+      toStatusName: 'Done',
+      changes,
+      ledger,
+    }).result,
+    true
+  );
+
+  // Attacker edits Jira summary and IMMEDIATELY clicks Done before avi:jira:updated:issue writes KVS!
+  const raceBlocked = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Release to Production',
+    toStatusName: 'Done',
+    liveSummary: `${changes['MED-403'].summary} [LAST-SECOND SNEAK EDIT]`,
+    changes,
+    ledger,
+  });
+  assert.equal(raceBlocked.result, false);
+  assert.match(raceBlocked.errorMessage ?? '', /BLOCKED MED-403/);
+
+  // Same for live description sneak edit!
+  const descRaceBlocked = evaluateWorkflowTransition({
+    issueKey: 'MED-403',
+    transitionName: 'Done',
+    toStatusName: 'Done',
+    liveDescription: 'Silently weakened safety clamp',
+    changes,
+    ledger,
+  });
+  assert.equal(descRaceBlocked.result, false);
 });

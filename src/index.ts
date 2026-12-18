@@ -11,7 +11,11 @@ import { computeBlastRadius } from './core/blastRadius';
 import { buildSignoffPlan, evaluateCompliance } from './core/compliance';
 import { runFdaInspectionSimulator } from './core/fdaAuditSimulator';
 import { INDUSTRY_PACKS, type IndustryPackId } from './core/industryPacks';
-import { simulateTamperDetection, verifyLedgerChain } from './core/ledger';
+import {
+  resolveAuthorizedSignerId,
+  simulateTamperDetection,
+  verifyLedgerChain,
+} from './core/ledger';
 import type { SignerRole } from './core/types';
 import { evaluateWorkflowTransition } from './core/workflowValidator';
 import { buildAuditorEvidencePacket } from './services/evidenceExport';
@@ -113,6 +117,7 @@ resolver.define('getIssueCompliance', async (req) => {
     !existing ||
     (hydrated.liveJiraFound &&
       (hydrated.change.summary !== existing.summary ||
+        hydrated.change.description !== existing.description ||
         hydrated.change.lastModifiedAt !== existing.lastModifiedAt ||
         hydrated.change.jiraStatus !== existing.jiraStatus ||
         hydrated.change.sops.length !== existing.sops.length ||
@@ -182,7 +187,24 @@ resolver.define('verifyQa', async (req) => {
 
 resolver.define('acknowledgeOwner', async (req) => {
   const issueKey = extractContextIssueKey(req);
-  const accountId = String(req.payload?.accountId ?? '');
+  const ctxUser = extractContextUser(req);
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return { ok: false, error: `Change record ${issueKey} not found.`, issueKey, accountId: '' };
+  }
+  const requestedAccountId = String(req.payload?.accountId ?? '').trim();
+  // On live regulated Jira records, users can ONLY acknowledge on behalf of their own Forge accountId.
+  const accountId = existing.isDemoRecord
+    ? requestedAccountId || ctxUser.accountId
+    : ctxUser.accountId;
+  if (!existing.isDemoRecord && requestedAccountId && requestedAccountId !== ctxUser.accountId) {
+    return {
+      ok: false,
+      error: `21 CFR Part 11 Identity Violation: cannot forge acknowledgment for ${requestedAccountId} as ${ctxUser.accountId}.`,
+      issueKey,
+      accountId: requestedAccountId,
+    };
+  }
   const updated = await acknowledgeStakeholder(issueKey, accountId);
   return { ok: Boolean(updated), issueKey, accountId };
 });
@@ -190,10 +212,25 @@ resolver.define('acknowledgeOwner', async (req) => {
 resolver.define('signChange', async (req) => {
   const issueKey = extractContextIssueKey(req);
   const ctxUser = extractContextUser(req);
-  const signerId =
+  const existing = await getChange(issueKey);
+  if (!existing) {
+    return {
+      ok: false as const,
+      error: `Change record ${issueKey} not found in TraceVault.`,
+    };
+  }
+  const requestedSignerId =
     typeof req.payload?.signerId === 'string' && req.payload.signerId.trim()
       ? req.payload.signerId.trim()
-      : ctxUser.accountId;
+      : undefined;
+  // Strictly enforce Atlassian Forge authenticated accountId on live non-demo records (zero SoD spoofing!).
+  const signerId = resolveAuthorizedSignerId(existing, ctxUser.accountId, requestedSignerId);
+  if (!existing.isDemoRecord && requestedSignerId && requestedSignerId !== ctxUser.accountId) {
+    return {
+      ok: false as const,
+      error: `21 CFR Part 11 Identity Violation: cannot spoof signerId "${requestedSignerId}" on live ticket ${issueKey} (authenticated as ${ctxUser.accountId}).`,
+    };
+  }
   const signerName =
     typeof req.payload?.signerName === 'string' && req.payload.signerName.trim()
       ? req.payload.signerName.trim()
@@ -316,7 +353,15 @@ export const runFdaInspectionDrillAction = async (payload: Record<string, unknow
 
 // Jira Workflow Validator (`jira:workflowValidator`): hard release lock on Done / Released transitions
 export const validateReleaseTransition = async (event: {
-  issue?: { key?: string; fields?: { labels?: string[] } };
+  issue?: {
+    key?: string;
+    fields?: {
+      labels?: string[];
+      summary?: string;
+      description?: unknown;
+      updated?: string;
+    };
+  };
   transition?: { name?: string; to?: { name?: string } };
 }) => {
   const issueKey = event?.issue?.key?.toUpperCase();
@@ -329,6 +374,12 @@ export const validateReleaseTransition = async (event: {
     transitionName: event?.transition?.name,
     toStatusName: event?.transition?.to?.name,
     labels: event?.issue?.fields?.labels ?? [],
+    liveSummary: event?.issue?.fields?.summary,
+    liveDescription:
+      typeof event?.issue?.fields?.description === 'string'
+        ? event.issue.fields.description
+        : undefined,
+    liveUpdatedAt: event?.issue?.fields?.updated,
     changes,
     ledger,
   });
@@ -338,7 +389,7 @@ export const validateReleaseTransition = async (event: {
 // Detects real-time edits on regulated Jira tickets, invalidates snapshot-bound e-signatures,
 // syncs Jira Issue Property (`tracevault.compliance`), and posts a 21 CFR Part 11 alert comment.
 export const onIssueUpdated = async (event: {
-  issue?: { key?: string; fields?: { updated?: string; summary?: string } };
+  issue?: { key?: string; fields?: { updated?: string; summary?: string; description?: unknown } };
 }) => {
   const key = event?.issue?.key?.toUpperCase();
   if (!key) return;
@@ -351,6 +402,10 @@ export const onIssueUpdated = async (event: {
   const updated = await saveChange({
     ...existing,
     summary: event.issue?.fields?.summary ?? existing.summary,
+    description:
+      typeof event.issue?.fields?.description === 'string'
+        ? event.issue.fields.description
+        : existing.description,
     lastModifiedAt: event.issue?.fields?.updated ?? new Date().toISOString(),
   });
   const afterReport = evaluateCompliance(updated, ledger);
